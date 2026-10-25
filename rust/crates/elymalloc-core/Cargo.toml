@@ -3,7 +3,7 @@ name = "elymalloc-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "ElyMalloc no_std core (drop-in for mimalloc v3.5.2; always-on MI_SECURE mitigations)"
+description = "ElyMalloc no_std core (drop-in for mimalloc v3.5.3; always-on MI_SECURE mitigations)"
 
 [features]
 default = []

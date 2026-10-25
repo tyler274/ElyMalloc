@@ -1,6 +1,6 @@
 //! ElyMalloc core (`no_std`, no `alloc` crate).
 //!
-//! Drop-in for C mimalloc **v3.5.2**: same size classes, page sizes, padding,
+//! Drop-in for C mimalloc **v3.5.3**: same size classes, page sizes, padding,
 //! and `mi_*` semantics. Security mitigations that C gates behind `MI_SECURE`
 //! (encoded free lists, guard pages, overflow/double-free checks) are always on.
 //!
@@ -134,8 +134,8 @@ pub const MAX_ALLOC: usize = isize::MAX as usize;
 pub const MAX_ALIGN_SIZE: usize = 16;
 /// 8-byte `{canary, delta}` trailer at the end of every block (C `MI_PADDING`).
 pub const PADDING_SIZE: usize = 8;
-/// Packed as `major*10000 + minor*100 + patch` (C `MI_MALLOC_VERSION` for 3.5.2).
-pub const MI_MALLOC_VERSION: i32 = 30502;
+/// Packed as `major*10000 + minor*100 + patch` (C `MI_MALLOC_VERSION` for 3.5.3).
+pub const MI_MALLOC_VERSION: i32 = 30503;
 
 static INIT_DONE: AtomicBool = AtomicBool::new(false);
 static INIT_LOCK: spin::SpinLock = spin::SpinLock::new();
@@ -256,9 +256,9 @@ mod tests {
     }
 
     #[test]
-    fn version_matches_c_3_5_2() {
-        assert_eq!(super::MI_MALLOC_VERSION, 30502);
-        assert_eq!(alloc::VERSION, 30502);
+    fn version_matches_c_3_5_3() {
+        assert_eq!(super::MI_MALLOC_VERSION, 30503);
+        assert_eq!(alloc::VERSION, 30503);
     }
 
     #[test]

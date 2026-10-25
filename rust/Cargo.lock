@@ -160,14 +160,14 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 
 [[package]]
 name = "elymalloc-alloc-stress"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "elymalloc-core",
 ]
 
 [[package]]
 name = "elymalloc-bench"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "elymalloc-core",
  "libc",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-c"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "elymalloc-core",
  "libc",
@@ -183,7 +183,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-core"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
@@ -191,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-harness"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-leptos-smoke"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "any_spawner",
  "elymalloc-core",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-wasm-smoke"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "elymalloc-core",
 ]

@@ -1,4 +1,4 @@
-/* Public-API probe for mimalloc-profile.h (C v3.5.2).
+/* Public-API probe for mimalloc-profile.h (C v3.5.3).
  * Upstream test/test-profile.c includes mimalloc/internal.h; this binary
  * only uses the exported hooks so it can link against the rewrite cdylib. */
 

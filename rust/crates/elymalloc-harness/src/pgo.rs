@@ -228,20 +228,10 @@ fn run_so(so: &Path, bin: &Path, extra: &[(&str, OsString)]) -> Result<()> {
 /// use libc `malloc` under `LD_PRELOAD`). Link the cdylib the same way `c-abi` does.
 fn compile_chaos(cc: &Path, include: &Path, src: &Path, so: &Path, out: &Path) -> Result<()> {
     let inc = format!("-I{}", include.display());
-    let rpath = format!(
-        "-Wl,-rpath,{}",
-        so.parent().unwrap_or(so).display()
-    );
+    let rpath = format!("-Wl,-rpath,{}", so.parent().unwrap_or(so).display());
     compile(
         cc,
-        &[
-            "-O2",
-            "-pthread",
-            &inc,
-            &rpath,
-            utf8(src)?,
-            utf8(so)?,
-        ],
+        &["-O2", "-pthread", &inc, &rpath, utf8(src)?, utf8(so)?],
         out,
     )
 }

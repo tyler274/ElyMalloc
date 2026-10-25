@@ -520,6 +520,68 @@ pub unsafe extern "C" fn mi_heap_alloc_new_n(
     mi_heap_alloc_new(heap, total)
 }
 
+/// C `mi_theap_try_new`: retry through the C++ new-handler (v3.5.3).
+unsafe fn theap_try_new(
+    theap: *mut elymalloc_core::Theap,
+    size: usize,
+    nothrow: bool,
+) -> *mut c_void {
+    for _ in 0..TRY_NEW_MAX {
+        if !try_new_handler(nothrow) {
+            break;
+        }
+        if size > elymalloc_core::MAX_ALLOC {
+            return core::ptr::null_mut();
+        }
+        let p = mi_theap_malloc(theap, size);
+        if !p.is_null() {
+            return p;
+        }
+    }
+    core::ptr::null_mut()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_alloc_new(
+    theap: *mut elymalloc_core::Theap,
+    size: usize,
+) -> *mut c_void {
+    let p = mi_theap_malloc(theap, size);
+    if !p.is_null() {
+        return p;
+    }
+    let p = theap_try_new(theap, size, false);
+    if p.is_null() {
+        elymalloc_core_abort();
+    }
+    p
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_alloc_new_n(
+    theap: *mut elymalloc_core::Theap,
+    count: usize,
+    size: usize,
+) -> *mut c_void {
+    let Some(total) = count.checked_mul(size) else {
+        try_new_handler(false);
+        return core::ptr::null_mut();
+    };
+    mi_theap_alloc_new(theap, total)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_alloc_new_nothrow(
+    theap: *mut elymalloc_core::Theap,
+    size: usize,
+) -> *mut c_void {
+    let p = mi_theap_malloc(theap, size);
+    if !p.is_null() {
+        return p;
+    }
+    theap_try_new(theap, size, true)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn mi_new_realloc(p: *mut c_void, newsize: usize) -> *mut c_void {
     let mut q = mi_realloc(p, newsize);

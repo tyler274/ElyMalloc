@@ -36,7 +36,7 @@ in
 # Installed libs keep the C mimalloc ABI (`libmimalloc.so.3`, `mi_*`).
 rustPlatform.buildRustPackage {
   pname = "elymalloc";
-  version = "3.5.2";
+  version = "3.5.3";
 
   # Cargo workspace only. `src = ./.` would include gitignored `target/` when
   # a consumer uses `path:` (that input type copies the working tree, ~4GiB).
@@ -67,6 +67,24 @@ rustPlatform.buildRustPackage {
     runHook preBuild
     export CARGO_INCREMENTAL=0
     ${lib.optionalString nativePgo ''
+    # Probe the toolchain's profiler runtime before instrumenting anything.
+    # nixpkgs rustc 1.99 links a profiler_builtins built for a newer LLVM than
+    # its codegen (raw profile v11 vs v10): every -Cprofile-generate binary,
+    # including cargo build scripts, segfaults in
+    # __llvm_profile_instrument_target. Fall back to a plain build rather than
+    # failing the whole system.
+    pgo_ok=1
+    probe="$NIX_BUILD_TOP/pgo-probe"
+    mkdir -p "$probe/raw"
+    echo 'fn main() { println!("{}", std::hint::black_box(1u32) + 1); }' > "$probe/main.rs"
+    if ! rustc -O -Cprofile-generate="$probe/raw" "$probe/main.rs" -o "$probe/probe" \
+      || ! LLVM_PROFILE_FILE="$probe/raw/probe.profraw" "$probe/probe" >/dev/null \
+      || [ ! -s "$probe/raw/probe.profraw" ] \
+      || ! llvm-profdata merge -sparse -o "$probe/probe.profdata" "$probe/raw/probe.profraw"; then
+      echo "elymalloc: rustc profiler runtime is broken; building without PGO" >&2
+      pgo_ok=0
+    fi
+    if [ "$pgo_ok" = 1 ]; then
     echo "elymalloc: PGO generate"
     mkdir -p "$NIX_BUILD_TOP/pgo-raw"
     export RUSTFLAGS="${baseRustflags}${lib.optionalString (baseRustflags != "") " "}-Cprofile-generate=$NIX_BUILD_TOP/pgo-raw"
@@ -108,6 +126,7 @@ rustPlatform.buildRustPackage {
     llvm-profdata merge -sparse -o "$NIX_BUILD_TOP/elymalloc.profdata" "''${pgo_raws[@]}"
     export RUSTFLAGS="${baseRustflags}${lib.optionalString (baseRustflags != "") " "}${pgoUseFlag}"
     echo "elymalloc: PGO use"
+    fi
     ''}
     cargo build --offline --release ${targetFlag} -p elymalloc-c
     cargo build --offline --release ${targetFlag} -p elymalloc-c --features secure --target-dir target/mimalloc-secure
@@ -271,7 +290,7 @@ includedir=''${prefix}/include
 
 Name: mimalloc
 Description: ElyMalloc (pure-Rust drop-in for mimalloc)
-Version: 3.5.2
+Version: 3.5.3
 Libs: -L''${libdir} -lmimalloc-secure
 Cflags: -I''${includedir}
 EOF

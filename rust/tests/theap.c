@@ -134,7 +134,7 @@ int main(void) {
   }
 
   {
-    if (mi_version() != MI_MALLOC_VERSION || mi_version() != 30502) die("mi_version");
+    if (mi_version() != MI_MALLOC_VERSION || mi_version() != 30503) die("mi_version");
     mi_theap_t* theap = mi_theap_get_default();
     size_t zsize = MI_SMALL_SIZE_MAX + 64;
     uint8_t* junk = (uint8_t*)mi_theap_malloc(theap, zsize);
@@ -152,6 +152,26 @@ int main(void) {
     if (small == NULL) die("zalloc_small");
     small[3] = 42;
     mi_free_small_nonnull(small);
+
+    /* v3.5.3 theap C++-semantics exports. */
+    void* n1 = mi_theap_alloc_new(theap, 64);
+    if (n1 == NULL) die("theap_alloc_new");
+    mi_free(n1);
+    void* n2 = mi_theap_alloc_new_n(theap, 8, 16);
+    if (n2 == NULL || mi_usable_size(n2) < 128) die("theap_alloc_new_n");
+    mi_free(n2);
+    void* n3 = mi_theap_alloc_new_nothrow(theap, 48);
+    if (n3 == NULL) die("theap_alloc_new_nothrow");
+    mi_free(n3);
+    if (mi_theap_alloc_new_nothrow(theap, SIZE_MAX / 2) != NULL) die("theap_alloc_new_nothrow huge");
+
+    /* v3.5.3 mi_free_csize_aligned (issue #1400 over-aligned small blocks). */
+    void* a = mi_malloc_aligned(8, 16 * 1024);
+    if (a == NULL || ((uintptr_t)a % (16 * 1024)) != 0) die("malloc_aligned overaligned");
+    mi_free_csize_aligned(a, 8, 16 * 1024);
+    void* b = mi_malloc_aligned(32, 16);
+    if (b == NULL) die("malloc_aligned small");
+    mi_free_csize_aligned_nonnull(b, 32, 16);
   }
 
   if (mi_heap_main() == NULL) die("heap_main");

@@ -1,6 +1,6 @@
 # ElyMalloc
 
-Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.5.2** (`libmimalloc.so.3`, `mi_*`), plus a pure-Rust AMD VMA **3.4** drop-in.
+Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.5.3** (`libmimalloc.so.3`, `mi_*`), plus a pure-Rust AMD VMA **3.4** drop-in.
 
 Crate rustdocs (`//!` / `///`) are the per-module source of truth. This README is the operator map (build, NixOS, harness).
 
