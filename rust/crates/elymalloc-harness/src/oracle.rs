@@ -149,9 +149,12 @@ pub fn run() -> Result<()> {
     println!("jemalloc so:    {}", je_so.display());
 
     if suites != "rustc" {
-        run_c_abi("rust", &rust_so, false, false)?;
-        run_c_abi("rust-secure", &rust_secure_so, false, false)?;
-        run_c_abi("c", &c_so, true, true)?;
+        run_c_abi("rust", &rust_so, false, false, "mimalloc")?;
+        run_c_abi("rust-secure", &rust_secure_so, false, false, "mimalloc")?;
+        // C mimalloc (MI_OVERRIDE_LIBC_EXTRAS=OFF) has the same export
+        // table as the rewrite; jemalloc only the malloc family.
+        run_c_abi("c", &c_so, true, true, "mimalloc")?;
+        run_c_abi("jemalloc", &je_so, true, true, "libc")?;
     }
 
     println!("==> host smoke / stress: same binaries, Rust vs C vs jemalloc");
@@ -272,7 +275,7 @@ pub fn run() -> Result<()> {
     Ok(())
 }
 
-fn run_c_abi(tag: &str, so: &Path, skip_rust: bool, skip_cxx: bool) -> Result<()> {
+fn run_c_abi(tag: &str, so: &Path, skip_rust: bool, skip_cxx: bool, profile: &str) -> Result<()> {
     println!("==> C ABI + C++ ({tag})");
     let rust = rust_root();
     let out = rust
@@ -287,7 +290,10 @@ fn run_c_abi(tag: &str, so: &Path, skip_rust: bool, skip_cxx: bool) -> Result<()
     std::env::set_var("OUT", &out);
     std::env::set_var("SKIP_RUST_ONLY", if skip_rust { "1" } else { "0" });
     std::env::set_var("SKIP_CXX", if skip_cxx { "1" } else { "0" });
-    crate::cabi::run()?;
+    std::env::set_var("ABI_PROFILE", profile);
+    let r = crate::cabi::run();
+    std::env::remove_var("ABI_PROFILE");
+    r?;
     println!("  ok   c-abi {tag}");
     Ok(())
 }
