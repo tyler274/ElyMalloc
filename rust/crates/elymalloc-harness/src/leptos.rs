@@ -36,6 +36,17 @@ const WASI_TEST_CRATES: &[&str] = &[
     "reactive_graph",
 ];
 
+/// Upstream tests that need `std::thread::spawn` (WASI p1: `Unsupported`) or
+/// `catch_unwind` (wasm32-wasip1 is panic=abort). They abort the whole test
+/// binary before any allocator is exercised, so they are skipped by name.
+const WASI_SKIP_TESTS: &[&str] = &[
+    "does_not_deadlock",
+    "dropping_owner_held_in_arena",
+    "cleaning_up_owner_holding_owner_in_arena",
+    "with_restores_absent_owner",
+    "with_restores_previous_owner_after_panic",
+];
+
 fn cache_dir() -> PathBuf {
     rust_root().join("target/project-suites")
 }
@@ -166,7 +177,7 @@ fn run_cargo_test(
         "CARGO_TARGET_{}_RUNNER",
         triple.replace('-', "_").to_ascii_uppercase()
     );
-    let args: Vec<std::ffi::OsString> = [
+    let mut args: Vec<std::ffi::OsString> = [
         "test",
         "-p",
         pkg,
@@ -179,6 +190,12 @@ fn run_cargo_test(
     .into_iter()
     .map(std::ffi::OsString::from)
     .collect();
+    if triple.contains("wasi") {
+        for t in WASI_SKIP_TESTS {
+            args.push("--skip".into());
+            args.push((*t).into());
+        }
+    }
     let mut extra = vec![
         (
             std::ffi::OsString::from("CARGO_TARGET_DIR"),

@@ -26,6 +26,10 @@ rustPlatform.buildRustPackage {
       ./crates
       ./.cargo
       ./rust-toolchain.toml
+      # C smokes compiled by `elymalloc-harness vma` in checkPhase.
+      ./tests/vma-virtual.c
+      ./tests/vma-abi-34.c
+      ./tests/vma-blender.c
     ];
   };
 

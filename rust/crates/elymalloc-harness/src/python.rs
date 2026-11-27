@@ -381,7 +381,11 @@ fn run_probe(
         OsString::from("PYTHONPATH"),
         src.join("Lib").into_os_string(),
     )];
-    run_under_alloc(so, work, py, &args, work, &extra, timeout, py.parent())
+    let cap = run_under_alloc(so, work, py, &args, work, &extra, timeout, py.parent())?;
+    // Keep the regrtest log next to the run for triage (crashes, mismatches).
+    let _ = fs::write(work.join("stdout.txt"), &cap.stdout);
+    let _ = fs::write(work.join("stderr.txt"), &cap.stderr);
+    Ok(cap)
 }
 
 fn print_verdict(v: Verdict, libc: &Captured, rust: &Captured, c: Option<&Captured>) {
