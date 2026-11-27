@@ -33,6 +33,7 @@ pub mod fuzz;
 pub mod ids;
 pub mod leptos;
 pub mod linkers;
+pub mod nixpreload;
 pub mod normalize;
 pub mod oracle;
 pub mod pgo;

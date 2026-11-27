@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use wait_timeout::ChildExt;
 
+use crate::nixpreload;
 use crate::process::{build_mimalloc_cdylibs, status_code};
 use crate::rust_root;
 
@@ -46,17 +47,38 @@ pub struct App {
     pub launcher: PathBuf,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SmokeReport {
     pub alloc: String,
     pub rc: i32,
+    /// Terminating signal of the launcher (bwrap re-raises as `128+sig`).
+    pub signal: Option<i32>,
     pub smoke_ok: bool,
     pub parent_mi: bool,
     pub child_mi: bool,
     pub children_seen: usize,
     pub via_preload_file: bool,
+    /// `libmimalloc*` mappings outside the preload set (e.g. C mimalloc
+    /// pulled in by `DT_NEEDED` beside the rewrite).
+    pub foreign_mi: Vec<String>,
     pub stdout: String,
     pub stderr: String,
+    /// Written on failure: maps, exit/signal, coredumps, backtraces.
+    pub diag: Option<PathBuf>,
+}
+
+/// Why a smoke did not reach `alloc_ok`. A rewrite failure is only excused
+/// when the C oracle ran and failed with the same class.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailClass {
+    Timeout,
+    Signal(i32),
+    Exit(i32),
+    NoSmoke,
+    NoChildren,
+    NotMapped,
+    ChildNotMapped,
+    Foreign,
 }
 
 impl SmokeReport {
@@ -64,8 +86,40 @@ impl SmokeReport {
         self.smoke_ok && self.rc == 0 && self.children_seen > 0
     }
 
-    fn alloc_ok(&self) -> bool {
-        self.recipe_ok() && self.parent_mi && self.child_mi
+    /// `None` means pass: for `libc` the recipe ran; for an allocator it also
+    /// mapped in the parent and a child and nothing foreign rode along.
+    pub fn fail_class(&self) -> Option<FailClass> {
+        if self.rc == 124 {
+            return Some(FailClass::Timeout);
+        }
+        if let Some(sig) = self.signal {
+            return Some(FailClass::Signal(sig));
+        }
+        if self.rc > 128 && self.rc < 128 + 65 {
+            return Some(FailClass::Signal(self.rc - 128));
+        }
+        if self.rc != 0 {
+            return Some(FailClass::Exit(self.rc));
+        }
+        if !self.smoke_ok {
+            return Some(FailClass::NoSmoke);
+        }
+        if self.children_seen == 0 {
+            return Some(FailClass::NoChildren);
+        }
+        if self.alloc == "libc" {
+            return None;
+        }
+        if !self.parent_mi {
+            return Some(FailClass::NotMapped);
+        }
+        if !self.child_mi {
+            return Some(FailClass::ChildNotMapped);
+        }
+        if !self.foreign_mi.is_empty() {
+            return Some(FailClass::Foreign);
+        }
+        None
     }
 }
 
@@ -84,7 +138,30 @@ pub fn parse_real_eq(script: &str) -> Option<String> {
     None
 }
 
-/// Follow hide-system-malloc `real=` wrappers; keep nixpkgs env wrappers.
+/// Target of a NixOS `programs.firejail.wrappedBinaries` script
+/// (`exec .../firejail ... -- /nix/store/.../bin/app "$@"`). Firejail profiles
+/// blacklist `/etc/ld-nix.so.preload`, which would silently drop the allocator.
+pub fn parse_firejail_target(script: &str) -> Option<String> {
+    for line in script.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("exec ") else {
+            continue;
+        };
+        let prog = rest.split_whitespace().next()?;
+        if !prog.trim_matches('\'').ends_with("/firejail") {
+            continue;
+        }
+        let after = rest.split(" -- ").nth(1)?;
+        let target = after.split_whitespace().next()?.trim_matches(['\'', '"']);
+        if target.starts_with('/') {
+            return Some(target.to_string());
+        }
+    }
+    None
+}
+
+/// Follow hide-system-malloc `real=` and firejail wrappers; keep nixpkgs env
+/// wrappers.
 pub fn unwrap_launcher(path: &Path) -> PathBuf {
     let mut cur = path.to_path_buf();
     for _ in 0..8 {
@@ -95,7 +172,7 @@ pub fn unwrap_launcher(path: &Path) -> PathBuf {
             return cur;
         }
         let text = String::from_utf8_lossy(&data);
-        match parse_real_eq(&text) {
+        match parse_real_eq(&text).or_else(|| parse_firejail_target(&text)) {
             Some(next) => cur = PathBuf::from(next),
             None => return cur,
         }
@@ -152,33 +229,99 @@ fn descendants_of(root: u32) -> Vec<u32> {
     out
 }
 
-fn maps_have_so(pid: u32, so: &Path) -> bool {
-    let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else {
-        return false;
-    };
-    if maps.contains(MAPS_NEEDLE) {
-        let name = so.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.is_empty() && maps.contains(name) {
-            return true;
+/// Distinct `libmimalloc*` file paths in a `/proc/<pid>/maps` dump.
+pub fn mimalloc_maps(maps: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in maps.lines() {
+        let Some(path) = line.split_whitespace().nth(5) else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name.starts_with(MAPS_NEEDLE) && !out.iter().any(|p| p == path) {
+            out.push(path.to_string());
         }
-        if let Ok(canon) = so.canonicalize() {
-            if maps.contains(&*canon.to_string_lossy()) {
-                return true;
-            }
-        }
-        return maps.contains(MAPS_NEEDLE);
     }
-    false
+    out
 }
 
-fn sample_tree(root: u32, so: Option<&Path>) -> (usize, usize) {
-    let pids = descendants_of(root);
-    let children = pids.iter().filter(|p| **p != root).count();
-    let mi = match so {
-        Some(so) => pids.iter().filter(|p| maps_have_so(**p, so)).count(),
-        None => 0,
-    };
-    (children, mi)
+/// Maps paths not in `allowed` (rewrite SONAMEs) and not deleted-file noise.
+pub fn foreign_mimalloc(mapped: &[String], allowed: &[PathBuf]) -> Vec<String> {
+    mapped
+        .iter()
+        .filter(|m| !allowed.iter().any(|a| Path::new(m.as_str()) == a))
+        .cloned()
+        .collect()
+}
+
+/// Per-process view of the tree while the smoke runs; the last maps seen per
+/// pid are kept so a crash can be reported after the process is gone.
+#[derive(Default)]
+struct TreeSampler {
+    allowed: Vec<PathBuf>,
+    children: usize,
+    parent_mi: bool,
+    child_mi: bool,
+    foreign: Vec<String>,
+    last: HashMap<u32, (String, Vec<String>)>,
+}
+
+impl TreeSampler {
+    fn new(so: Option<&Path>) -> Self {
+        let allowed = so
+            .and_then(|s| nixpreload::preload_sos(s).ok())
+            .unwrap_or_default();
+        TreeSampler {
+            allowed,
+            ..Default::default()
+        }
+    }
+
+    fn sample(&mut self, root: u32) {
+        let pids = descendants_of(root);
+        self.children = self
+            .children
+            .max(pids.iter().filter(|p| **p != root).count());
+        let mut mi = 0usize;
+        for pid in pids {
+            let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else {
+                continue;
+            };
+            let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let mapped = mimalloc_maps(&maps);
+            if !mapped.is_empty() {
+                mi += 1;
+            }
+            for f in foreign_mimalloc(&mapped, &self.allowed) {
+                if !self.allowed.is_empty() && !self.foreign.contains(&f) {
+                    self.foreign.push(f);
+                }
+            }
+            self.last.insert(pid, (comm, mapped));
+        }
+        if !self.allowed.is_empty() {
+            self.parent_mi |= mi >= 1;
+            self.child_mi |= mi >= 2;
+        }
+    }
+
+    fn maps_summary(&self) -> String {
+        let mut pids: Vec<_> = self.last.keys().copied().collect();
+        pids.sort_unstable();
+        let mut s = String::new();
+        for pid in pids {
+            let (comm, mapped) = &self.last[&pid];
+            s.push_str(&format!("  pid {pid} {comm}: "));
+            if mapped.is_empty() {
+                s.push_str("(no libmimalloc)\n");
+            } else {
+                s.push_str(&mapped.join(", "));
+                s.push('\n');
+            }
+        }
+        s
+    }
 }
 
 fn kill_tree(root: u32) {
@@ -189,47 +332,6 @@ fn kill_tree(root: u32) {
             .args(["-KILL", &pid.to_string()])
             .status();
     }
-}
-
-/// Absolute `.../bin/bwrap` from hide-system-malloc wrap scripts.
-pub fn parse_embedded_bwrap(script: &str) -> Option<String> {
-    for line in script.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix("exec ") else {
-            continue;
-        };
-        let path = rest.split_whitespace().next()?;
-        if path.ends_with("/bin/bwrap") {
-            return Some(path.to_string());
-        }
-    }
-    None
-}
-
-pub(crate) fn find_bwrap() -> Option<PathBuf> {
-    if let Some(p) = env_path("BWRAP").or_else(|| crate::which("bwrap")) {
-        return Some(p);
-    }
-    for name in [
-        "firefox",
-        "microsoft-edge",
-        "microsoft-edge-stable",
-        "signal-desktop",
-    ] {
-        let Some(p) = crate::which(name) else {
-            continue;
-        };
-        let Ok(text) = fs::read_to_string(&p) else {
-            continue;
-        };
-        if let Some(b) = parse_embedded_bwrap(&text) {
-            let pb = PathBuf::from(&b);
-            if pb.is_file() {
-                return Some(pb);
-            }
-        }
-    }
-    None
 }
 
 fn which_first(names: &[&str]) -> Option<PathBuf> {
@@ -288,32 +390,6 @@ fn timeout_secs() -> u64 {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(90)
-}
-
-pub(crate) fn preload_bind_dests() -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let candidates = [
-        PathBuf::from("/etc/ld-nix.so.preload"),
-        PathBuf::from("/etc/static/ld-nix.so.preload"),
-    ];
-    for c in candidates {
-        if c.exists() {
-            if let Ok(real) = fs::canonicalize(&c) {
-                if real.is_file() && !out.contains(&real) {
-                    out.push(real);
-                }
-            }
-            if c.is_file() && !c.is_symlink() && !out.contains(&c) {
-                out.push(c);
-            }
-        } else if !out.contains(&c) {
-            out.push(c);
-        }
-    }
-    if out.is_empty() {
-        out.push(PathBuf::from("/etc/ld-nix.so.preload"));
-    }
-    out
 }
 
 fn png_ok(path: &Path) -> bool {
@@ -410,34 +486,12 @@ fn spawn_spec(
     fs::create_dir_all(work.join("cache"))?;
     fs::create_dir_all(work.join("data"))?;
 
-    let preload_file = work.join("ld-nix.so.preload");
-    if let Some(so) = so {
-        let so_abs = so
-            .canonicalize()
-            .with_context(|| format!("canonicalize {}", so.display()))?;
-        fs::write(&preload_file, format!("{}\n", so_abs.display()))?;
-    } else {
-        fs::write(&preload_file, "")?;
-    }
+    // Both SONAMEs: a helper with DT_NEEDED libmimalloc-secure.so.3 must bind
+    // the preloaded rewrite, not load C mimalloc beside it.
+    let preload_file = nixpreload::write_preload_file(work, so)?;
 
-    if let Some(bwrap) = find_bwrap() {
-        let dests = preload_bind_dests();
-        let mut args_os: Vec<OsString> = vec![
-            "--bind".into(),
-            "/".into(),
-            "/".into(),
-            "--dev-bind".into(),
-            "/dev".into(),
-            "/dev".into(),
-            "--proc".into(),
-            "/proc".into(),
-            "--die-with-parent".into(),
-        ];
-        for d in dests {
-            args_os.push("--ro-bind".into());
-            args_os.push(preload_file.clone().into());
-            args_os.push(d.into());
-        }
+    if let Some(bwrap) = nixpreload::find_bwrap() {
+        let mut args_os = nixpreload::bwrap_args(&preload_file, None);
         args_os.push(launcher.as_os_str().to_os_string());
         for a in args {
             args_os.push((*a).into());
@@ -453,9 +507,7 @@ fn spawn_spec(
     if let Some(so) = so {
         extra_env.push((
             OsString::from("LD_PRELOAD"),
-            so.canonicalize()
-                .with_context(|| format!("canonicalize {}", so.display()))?
-                .into_os_string(),
+            nixpreload::ld_preload_value(so)?,
         ));
     }
     Ok(SpawnSpec {
@@ -516,6 +568,7 @@ fn run_smoke(app: &App, so: Option<&Path>, alloc: &str, work: &Path) -> Result<S
                 "--no-sandbox".into(),
                 "--disable-gpu".into(),
                 "--disable-crash-reporter".into(),
+                "--ozone-platform=headless".into(),
                 main.to_string_lossy().into_owned(),
             ];
             arg_store.iter().map(String::as_str).collect()
@@ -557,53 +610,30 @@ fn run_smoke(app: &App, so: Option<&Path>, alloc: &str, work: &Path) -> Result<S
     });
 
     let start = Instant::now();
-    let mut parent_mi = false;
-    let mut child_mi = false;
-    let mut children_seen = 0usize;
+    let started_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().saturating_sub(1))
+        .unwrap_or(0);
+    let mut tree = TreeSampler::new(so);
+    let mut timed_out = false;
     let status = loop {
-        let (n, mi) = sample_tree(root, so);
-        parent_mi |= mi >= 1;
-        child_mi |= mi >= 2;
-        children_seen = children_seen.max(n);
+        tree.sample(root);
         match child.try_wait() {
-            Ok(Some(st)) => break st,
+            Ok(Some(st)) => break Some(st),
             Ok(None) => {
                 if start.elapsed() > timeout {
+                    timed_out = true;
                     kill_tree(root);
                     let _ = child.kill();
                     let _ = child.wait_timeout(Duration::from_secs(2));
                     let _ = child.kill();
-                    let stdout = t_out.join().unwrap_or_default();
-                    let stderr = t_err.join().unwrap_or_default();
-                    return Ok(SmokeReport {
-                        alloc: alloc.to_string(),
-                        rc: 124,
-                        smoke_ok: false,
-                        parent_mi,
-                        child_mi,
-                        children_seen,
-                        via_preload_file: spec.via_bwrap,
-                        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                        stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                    });
+                    break None;
                 }
                 thread::sleep(Duration::from_millis(100));
             }
             Err(_) => {
                 kill_tree(root);
-                let stdout = t_out.join().unwrap_or_default();
-                let stderr = t_err.join().unwrap_or_default();
-                return Ok(SmokeReport {
-                    alloc: alloc.to_string(),
-                    rc: 255,
-                    smoke_ok: false,
-                    parent_mi,
-                    child_mi,
-                    children_seen,
-                    via_preload_file: spec.via_bwrap,
-                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                    stderr: String::from_utf8_lossy(&stderr).into_owned(),
-                });
+                break None;
             }
         }
     };
@@ -616,23 +646,192 @@ fn run_smoke(app: &App, so: Option<&Path>, alloc: &str, work: &Path) -> Result<S
         let _ = fs::write(&dump, &stdout);
     }
 
-    let smoke_ok = match app.kind {
-        AppKind::Firefox => png_ok(&shot) || png_ok(&work.join("screenshot.png")),
-        AppKind::Chromium => stdout_s.contains(MARKER),
-        AppKind::Electron => stdout_s.contains(MARKER) && status_code(status) == 0,
+    let (rc, signal) = match status {
+        Some(st) => (status_code(st), exit_signal(st)),
+        None if timed_out => (124, None),
+        None => (255, None),
     };
+    let smoke_ok = !timed_out
+        && match app.kind {
+            AppKind::Firefox => png_ok(&shot) || png_ok(&work.join("screenshot.png")),
+            AppKind::Chromium => stdout_s.contains(MARKER),
+            AppKind::Electron => stdout_s.contains(MARKER) && rc == 0,
+        };
 
-    Ok(SmokeReport {
+    let mut report = SmokeReport {
         alloc: alloc.to_string(),
-        rc: status_code(status),
+        rc,
+        signal,
         smoke_ok,
-        parent_mi,
-        child_mi,
-        children_seen,
+        parent_mi: tree.parent_mi,
+        child_mi: tree.child_mi,
+        children_seen: tree.children,
         via_preload_file: spec.via_bwrap,
+        foreign_mi: tree.foreign.clone(),
         stdout: stdout_s,
         stderr: stderr_s,
-    })
+        diag: None,
+    };
+    if report.fail_class().is_some() {
+        let path = work.join("diag.txt");
+        let text = failure_diag(&report, &tree, started_epoch);
+        if fs::write(&path, text).is_ok() {
+            report.diag = Some(path);
+        }
+    }
+    Ok(report)
+}
+
+#[cfg(unix)]
+fn exit_signal(st: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    st.signal()
+}
+
+#[cfg(not(unix))]
+fn exit_signal(_: std::process::ExitStatus) -> Option<i32> {
+    None
+}
+
+fn run_text(program: &Path, args: &[&str], limit: Duration) -> Option<String> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut out = child.stdout.take()?;
+    let t = thread::spawn(move || {
+        use std::io::Read;
+        let mut s = String::new();
+        out.read_to_string(&mut s).ok();
+        s
+    });
+    if child.wait_timeout(limit).ok().flatten().is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    t.join().ok()
+}
+
+/// PIDs in `coredumpctl list` output (column after the timestamp).
+pub fn coredump_pids(list: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    for line in list.lines() {
+        // "Fri 2026-11-27 14:31:02 MST  12345  1000  100 SIGSEGV present  /nix/store/.../exe  1.2M"
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        if let Some(i) = toks.iter().position(|t| t.starts_with("SIG")) {
+            if i >= 3 {
+                if let Ok(pid) = toks[i - 3].parse() {
+                    out.push(pid);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Maps, exit/signal, stderr tail, and coredump backtraces for a failed
+/// smoke. Every tool is optional; missing ones are noted, not fatal.
+fn failure_diag(r: &SmokeReport, tree: &TreeSampler, since_epoch: u64) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        "alloc={} rc={} signal={:?} class={:?} smoke={} parent_mi={} child_mi={} children={}\n",
+        r.alloc,
+        r.rc,
+        r.signal,
+        r.fail_class(),
+        r.smoke_ok,
+        r.parent_mi,
+        r.child_mi,
+        r.children_seen
+    ));
+    if !r.foreign_mi.is_empty() {
+        s.push_str(&format!(
+            "foreign libmimalloc: {}\n",
+            r.foreign_mi.join(", ")
+        ));
+    }
+    s.push_str("--- last libmimalloc maps per pid\n");
+    s.push_str(&tree.maps_summary());
+    s.push_str("--- stderr tail\n");
+    let tail: String = {
+        let lines: Vec<&str> = r.stderr.lines().collect();
+        lines[lines.len().saturating_sub(40)..].join("\n")
+    };
+    s.push_str(&tail);
+    s.push('\n');
+
+    let Some(cdc) = crate::which("coredumpctl") else {
+        s.push_str("--- coredumpctl not available; no backtrace\n");
+        return s;
+    };
+    // systemd-coredump finishes asynchronously after the kernel dump.
+    thread::sleep(Duration::from_millis(1500));
+    let since = format!("--since=@{since_epoch}");
+    let list = run_text(
+        &cdc,
+        &["--no-pager", "--no-legend", "list", &since],
+        Duration::from_secs(10),
+    )
+    .unwrap_or_default();
+    let ours: Vec<u32> = coredump_pids(&list)
+        .into_iter()
+        .filter(|p| tree.last.contains_key(p))
+        .collect();
+    s.push_str("--- coredumps since start\n");
+    s.push_str(if list.trim().is_empty() {
+        "(none)\n"
+    } else {
+        &list
+    });
+    let gdb = std::env::var_os("GDB")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| crate::which("gdb"));
+    for pid in ours.iter().take(3) {
+        let p = pid.to_string();
+        let info = run_text(&cdc, &["--no-pager", "info", &p], Duration::from_secs(20))
+            .unwrap_or_default();
+        s.push_str(&format!("--- coredumpctl info {pid}\n"));
+        for line in info
+            .lines()
+            .filter(|l| !l.contains("without build-id") && !l.contains("with build-id"))
+            .take(60)
+        {
+            s.push_str(line);
+            s.push('\n');
+        }
+        if let Some(gdb) = &gdb {
+            let dbg = format!("--debugger={}", gdb.display());
+            let bt = run_text(
+                &cdc,
+                &[
+                    "--no-pager",
+                    &dbg,
+                    "--debugger-arguments=-batch -ex 'thread apply 1 bt 30'",
+                    "debug",
+                    &p,
+                ],
+                Duration::from_secs(60),
+            )
+            .unwrap_or_default();
+            s.push_str(&format!("--- gdb bt {pid}\n"));
+            let mut prev = "";
+            for line in bt.lines().filter(|l| l.starts_with('#')).take(40) {
+                if line != prev {
+                    s.push_str(line);
+                    s.push('\n');
+                }
+                prev = line;
+            }
+        }
+    }
+    if ours.is_empty() && !list.trim().is_empty() {
+        s.push_str("(no coredump matched a pid in this smoke tree)\n");
+    }
+    s
 }
 
 fn print_report(app: &App, r: &SmokeReport) {
@@ -647,7 +846,11 @@ fn print_report(app: &App, r: &SmokeReport) {
         child = r.child_mi,
         via = r.via_preload_file,
     );
-    if !r.recipe_ok() || (r.alloc != "libc" && !r.alloc_ok()) {
+    if let Some(class) = r.fail_class() {
+        println!("    fail: {class:?}");
+        if !r.foreign_mi.is_empty() {
+            println!("    foreign libmimalloc: {}", r.foreign_mi.join(", "));
+        }
         let err = r.stderr.chars().take(2000).collect::<String>();
         let out = r.stdout.chars().take(500).collect::<String>();
         if !out.is_empty() {
@@ -656,9 +859,15 @@ fn print_report(app: &App, r: &SmokeReport) {
         if !err.is_empty() {
             println!("    stderr: {}", err.replace('\n', " | "));
         }
+        if let Some(d) = &r.diag {
+            println!("    diag: {}", d.display());
+        }
     }
 }
 
+/// Pass iff the rewrite reaches `alloc_ok`. A rewrite failure is excused only
+/// when the C oracle actually ran and failed with the same [`FailClass`]; a
+/// missing oracle never excuses a crash that the libc control did not have.
 fn judge(
     app: &App,
     control: &SmokeReport,
@@ -674,59 +883,67 @@ fn judge(
             control.children_seen
         );
     }
-    if rust.alloc_ok() {
-        if let Some(c) = c {
-            if !c.alloc_ok() {
-                println!(
-                    "  note: C mimalloc failed {} (rc={} smoke={}) while rewrite passed",
-                    app.kind.label(),
-                    c.rc,
-                    c.smoke_ok
-                );
-            } else {
-                println!("  note: C mimalloc also passed {}", app.kind.label());
-            }
+    let diag = rust
+        .diag
+        .as_ref()
+        .map(|d| format!(" diag={}", d.display()))
+        .unwrap_or_default();
+    let Some(rclass) = rust.fail_class() else {
+        match c.map(|c| (c, c.fail_class())) {
+            Some((c, Some(cc))) => println!(
+                "  note: C mimalloc failed {} ({cc:?}, rc={}) while rewrite passed",
+                app.kind.label(),
+                c.rc
+            ),
+            Some((_, None)) => println!("  note: C mimalloc also passed {}", app.kind.label()),
+            None => {}
         }
         return Ok(());
-    }
-    if let Some(c) = c {
-        if c.alloc_ok() {
-            bail!(
-                "rewrite failed {} while C mimalloc passed (rc={} smoke={} parent_mi={} child_mi={} children={})",
-                app.kind.label(),
-                rust.rc,
-                rust.smoke_ok,
-                rust.parent_mi,
-                rust.child_mi,
-                rust.children_seen
-            );
-        }
-        println!(
-            "  note: {} cannot use mimalloc via ld.so.preload (rewrite rc={} C rc={}; matches C)",
+    };
+    let Some(c) = c else {
+        bail!(
+            "rewrite-only failure {}: {rclass:?} rc={} smoke={} parent_mi={} child_mi={} children={} (libc control passed, no C oracle){diag}",
             app.kind.label(),
             rust.rc,
-            c.rc
+            rust.smoke_ok,
+            rust.parent_mi,
+            rust.child_mi,
+            rust.children_seen
         );
-        return Ok(());
+    };
+    match c.fail_class() {
+        Some(cc) if cc == rclass => {
+            println!(
+                "  note: {} fails the same way under C mimalloc ({rclass:?}); not rewrite-only",
+                app.kind.label()
+            );
+            Ok(())
+        }
+        cc => bail!(
+            "rewrite-only failure {}: {rclass:?} rc={} smoke={} parent_mi={} child_mi={} children={} (C mimalloc: {cc:?}){diag}",
+            app.kind.label(),
+            rust.rc,
+            rust.smoke_ok,
+            rust.parent_mi,
+            rust.child_mi,
+            rust.children_seen
+        ),
     }
-    bail!(
-        "rewrite failed {} rc={} smoke={} parent_mi={} child_mi={} children={} (no C oracle)",
-        app.kind.label(),
-        rust.rc,
-        rust.smoke_ok,
-        rust.parent_mi,
-        rust.child_mi,
-        rust.children_seen
-    );
 }
 
 pub fn run() -> Result<()> {
     println!("==> browsers: Firefox / Chromium / Electron vs C mimalloc");
-    let (rust_so, rust_secure) = build_mimalloc_cdylibs()?;
-    let so = if crate::env_is_one("BROWSER_SECURE") {
-        rust_secure
+    // BROWSER_REWRITE_SO: test an installed build (e.g. `$pkg/lib/libmimalloc.so`);
+    // its sibling SONAME is preloaded too.
+    let so = if let Some(p) = env_path("BROWSER_REWRITE_SO") {
+        p
     } else {
-        rust_so
+        let (rust_so, rust_secure) = build_mimalloc_cdylibs()?;
+        if crate::env_is_one("BROWSER_SECURE") {
+            rust_secure
+        } else {
+            rust_so
+        }
     };
     println!("rewrite so: {}", so.display());
 
@@ -837,12 +1054,20 @@ fi
     }
 
     #[test]
-    fn parse_embedded_bwrap_path() {
-        let s = r#"exec /nix/store/abc-bubblewrap-0.11.2/bin/bwrap "${args[@]}" "$real" "$@""#;
+    fn parse_firejail_wrapper_target() {
+        let s = "#! /nix/store/x-bash/bin/bash -e\nexec /run/wrappers/bin/firejail '--blacklist=/etc/ld-nix.so.preload' '--profile=/nix/store/p/firefox.profile' -- /nix/store/abc-firefox-libc-malloc-159.0.1/bin/firefox \"$@\"\n";
         assert_eq!(
-            parse_embedded_bwrap(s).as_deref(),
-            Some("/nix/store/abc-bubblewrap-0.11.2/bin/bwrap")
+            parse_firejail_target(s).as_deref(),
+            Some("/nix/store/abc-firefox-libc-malloc-159.0.1/bin/firefox")
         );
+        assert_eq!(parse_firejail_target("exec /bin/foo \"$@\""), None);
+    }
+
+    fn app(kind: AppKind) -> App {
+        App {
+            kind,
+            launcher: PathBuf::from("/bin/x"),
+        }
     }
 
     fn report(
@@ -861,32 +1086,108 @@ fi
             child_mi,
             children_seen: children,
             via_preload_file: true,
-            stdout: String::new(),
-            stderr: String::new(),
+            ..Default::default()
         }
     }
 
     #[test]
     fn matching_c_crash_is_ok_when_control_passed() {
-        let app = App {
-            kind: AppKind::Firefox,
-            launcher: PathBuf::from("/bin/firefox"),
-        };
         let control = report("libc", 0, true, 5, false, false);
         let rust = report("rewrite", 139, false, 3, true, true);
         let c = report("c-mimalloc", 139, false, 3, true, true);
-        assert!(judge(&app, &control, &rust, Some(&c)).is_ok());
+        assert!(judge(&app(AppKind::Firefox), &control, &rust, Some(&c)).is_ok());
     }
 
     #[test]
     fn rewrite_crash_vs_c_pass_is_fail() {
-        let app = App {
-            kind: AppKind::Chromium,
-            launcher: PathBuf::from("/bin/chromium"),
-        };
         let control = report("libc", 0, true, 8, false, false);
         let rust = report("rewrite", 139, false, 3, true, true);
         let c = report("c-mimalloc", 0, true, 8, true, true);
-        assert!(judge(&app, &control, &rust, Some(&c)).is_err());
+        assert!(judge(&app(AppKind::Chromium), &control, &rust, Some(&c)).is_err());
+    }
+
+    #[test]
+    fn rewrite_crash_without_oracle_is_fail() {
+        let control = report("libc", 0, true, 8, false, false);
+        let rust = report("rewrite", 139, false, 3, true, true);
+        let err = judge(&app(AppKind::Electron), &control, &rust, None).unwrap_err();
+        assert!(format!("{err}").contains("rewrite-only"), "{err}");
+    }
+
+    #[test]
+    fn different_c_crash_class_is_fail() {
+        let control = report("libc", 0, true, 8, false, false);
+        let rust = report("rewrite", 139, false, 3, true, true); // SIGSEGV
+        let c = report("c-mimalloc", 134, false, 3, true, true); // SIGABRT
+        assert!(judge(&app(AppKind::Chromium), &control, &rust, Some(&c)).is_err());
+        let c_timeout = report("c-mimalloc", 124, false, 3, true, true);
+        assert!(judge(&app(AppKind::Chromium), &control, &rust, Some(&c_timeout)).is_err());
+    }
+
+    #[test]
+    fn signal_field_wins_over_rc() {
+        let mut r = report("rewrite", 255, false, 1, true, true);
+        r.signal = Some(11);
+        assert_eq!(r.fail_class(), Some(FailClass::Signal(11)));
+        assert_eq!(
+            report("rewrite", 139, false, 1, true, true).fail_class(),
+            Some(FailClass::Signal(11))
+        );
+        assert_eq!(
+            report("rewrite", 2, false, 1, true, true).fail_class(),
+            Some(FailClass::Exit(2))
+        );
+        assert_eq!(report("rewrite", 0, true, 4, true, true).fail_class(), None);
+        assert_eq!(report("libc", 0, true, 4, false, false).fail_class(), None);
+    }
+
+    #[test]
+    fn foreign_mimalloc_mapping_fails_rewrite() {
+        let control = report("libc", 0, true, 8, false, false);
+        let mut rust = report("rewrite", 0, true, 8, true, true);
+        rust.foreign_mi = vec!["/nix/store/c-mimalloc/lib/libmimalloc-secure.so.3.4".into()];
+        assert_eq!(rust.fail_class(), Some(FailClass::Foreign));
+        let c = report("c-mimalloc", 0, true, 8, true, true);
+        assert!(judge(&app(AppKind::Chromium), &control, &rust, Some(&c)).is_err());
+    }
+
+    #[test]
+    fn libc_control_failure_is_recipe_error() {
+        let control = report("libc", 1, false, 0, false, false);
+        let rust = report("rewrite", 0, true, 3, true, true);
+        let err = judge(&app(AppKind::Firefox), &control, &rust, None).unwrap_err();
+        assert!(format!("{err}").contains("control"), "{err}");
+    }
+
+    #[test]
+    fn maps_parsing_and_foreign_detection() {
+        let maps = "\
+7f00-7f10 r--p 00000000 00:1f 123 /home/u/rust/target/release/libmimalloc.so
+7f10-7f20 r-xp 00010000 00:1f 123 /home/u/rust/target/release/libmimalloc.so
+7f20-7f30 r--p 00000000 00:1f 124 /home/u/rust/target/release/libmimalloc-secure.so
+7f30-7f40 r--p 00000000 00:1f 999 /nix/store/c-mimalloc-3.4.5/lib/libmimalloc-secure.so.3.4
+7f40-7f50 r--p 00000000 00:1f 77 /nix/store/glibc/lib/libc.so.6
+7f50-7f60 rw-p 00000000 00:00 0 [heap]
+";
+        let got = mimalloc_maps(maps);
+        assert_eq!(got.len(), 3, "{got:?}");
+        let allowed = vec![
+            PathBuf::from("/home/u/rust/target/release/libmimalloc.so"),
+            PathBuf::from("/home/u/rust/target/release/libmimalloc-secure.so"),
+        ];
+        assert_eq!(
+            foreign_mimalloc(&got, &allowed),
+            vec!["/nix/store/c-mimalloc-3.4.5/lib/libmimalloc-secure.so.3.4".to_string()]
+        );
+    }
+
+    #[test]
+    fn coredumpctl_list_pids() {
+        let list = "\
+Fri 2026-11-27 14:31:02 MST  12345  1000  100 SIGSEGV present  /nix/store/x-chromium/libexec/chromium/chromium  1.2M
+Fri 2026-11-27 14:31:09 MST  22222  1000  100 SIGABRT missing  /nix/store/x-firefox/lib/firefox/firefox  -
+";
+        assert_eq!(coredump_pids(list), vec![12345, 22222]);
+        assert!(coredump_pids("No coredumps found.").is_empty());
     }
 }
