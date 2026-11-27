@@ -49,6 +49,19 @@
           rustc = rust;
           cargo = rust;
         };
+      firecrackerFor =
+        system: args:
+        let
+          pkgs = pkgsFor system;
+          unchecked = p: p.overrideAttrs (_: { doCheck = false; });
+        in
+        pkgs.callPackage ./rust/firecracker.nix (
+          {
+            elymalloc = unchecked pkgs.elymalloc;
+            elymallocMusl = unchecked self.packages.${system}.elymalloc-musl;
+          }
+          // args
+        );
     in
     {
       overlays.default = final: prev: {
@@ -80,6 +93,11 @@
           elymallocUnchecked = pkgs.elymalloc.overrideAttrs (_: {
             doCheck = false;
           });
+          firecrackerBrowsers = firecrackerFor system {
+            withBrowsers = true;
+            defaultSuites = "c-abi,musl-smoke,browsers";
+            memMib = 4096;
+          };
         in
         {
           default = pkgs.elymalloc;
@@ -105,6 +123,13 @@
           browsers-preload = pkgs.callPackage ./rust/browsers.nix { mimalloc = elymallocUnchecked; };
           live = pkgs.callPackage ./rust/live.nix { mimalloc = elymallocUnchecked; };
           vma = pkgs.callPackage ./rust/vma.nix { };
+          # Firecracker microVM: guest (vmlinux + initrd + squashfs store) and
+          # a runner that boots it on /dev/kvm. `firecracker-cabi` runs
+          # c-abi + musl smoke; `firecracker-browsers` adds Firefox/Chromium/Electron.
+          firecracker-guest = (firecrackerFor system { }).guest;
+          firecracker-cabi = (firecrackerFor system { }).runner;
+          firecracker-guest-browsers = firecrackerBrowsers.guest;
+          firecracker-browsers = firecrackerBrowsers.runner;
           nixos-malloc =
             let
               testPkgs = pkgs.extend (_: _: { elymalloc = elymallocUnchecked; });
@@ -172,6 +197,18 @@
         world-preload = self.packages.${system}.world-preload;
         nixos-malloc = self.packages.${system}.nixos-malloc;
         vma = self.packages.${system}.vma;
+        firecracker = (firecrackerFor system { }).check;
+      });
+
+      apps = forAllSystems (system: {
+        firecracker = {
+          type = "app";
+          program = "${self.packages.${system}.firecracker-cabi}/bin/elymalloc-firecracker";
+        };
+        firecracker-browsers = {
+          type = "app";
+          program = "${self.packages.${system}.firecracker-browsers}/bin/elymalloc-firecracker";
+        };
       });
 
       devShells = forAllSystems (

@@ -217,6 +217,21 @@ cd rust
 # PYTHON3=  CPYTHON_SRC=  CPYTHON_REFRESH=1  CPYTHON_FULL=1  CPYTHON_TEST='test_list test_dict'
 ```
 
+### Firecracker microVM
+
+`rust/firecracker.nix` builds a guest: the nixpkgs kernel (`vmlinux`), a busybox initramfs that loads the virtio-mmio / virtio-blk / squashfs modules, and a squashfs `/nix/store` containing both cdylibs (glibc and musl), `elymalloc-harness`, gcc, the musl cc, and the `rust/tests` + `test/` sources. Init runs the suites named by `elyrun=` on the kernel command line, prints `ELYMALLOC_FC_EXIT=<rc>` on the serial console, and reboots (`reboot=k`), so Firecracker exits. A missing sentinel is exit 124.
+
+Suites: `c-abi` (the full C ABI check against `libmimalloc.so` and `libmimalloc-secure.so.3`), `musl-smoke` (musl-built smoke / stress / chaos / aliases under `LD_PRELOAD` of both musl SONAMEs; stdout, stderr, and exit code must match the libc run), and `browsers` (only in the `NIX_BROWSERS=1` guest). Needs a read/writable `/dev/kvm`. The QEMU `nixos-malloc` test is kept.
+
+```
+nix run .#firecracker                     # c-abi,musl-smoke
+nix run .#firecracker -- musl-smoke       # one suite
+NIX_BROWSERS=1 ./tests/firecracker.sh     # adds browsers (large closure)
+./tests/firecracker.sh --suites c-abi --dry-run
+# or: cargo run -p elymalloc-harness -- firecracker  [--guest DIR] [--vcpus N] [--mem-mib M]
+# FC_GUEST=  FIRECRACKER=  (nix run runner: FC_TIMEOUT= FC_VCPUS= FC_MEM_MIB= FC_LOG=)
+```
+
 ### Live system
 
 **Session (does not switch the OS).** This host already preloads C mimalloc via `/etc/ld-nix.so.preload`. Stacking that with another `LD_PRELOAD` is two allocators. `nix run .#live` hides the preload in a mount namespace (bubblewrap) and then preloads the rewrite:

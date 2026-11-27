@@ -48,6 +48,8 @@ rustPlatform.buildRustPackage {
       ./crates
       ./.cargo
       ./rust-toolchain.toml
+      # firecracker::tests::sentinel_matches_nix_guest reads the guest config.
+      ./firecracker.nix
     ];
   };
 

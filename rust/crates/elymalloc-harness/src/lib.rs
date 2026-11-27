@@ -20,6 +20,7 @@
 //! | [`fuzz`] | `fuzz` (property + chaos; longer than `cargo test`) |
 //! | [`vma`] | `vma` (AMD VMA 3.4) |
 //! | [`browsers`] | `browsers` |
+//! | [`firecracker`] | `firecracker` (microVM: c-abi + musl smoke on /dev/kvm) |
 //! | [`pgo`] | `pgo` / `pgo-train` |
 
 pub mod bench;
@@ -29,6 +30,7 @@ pub mod compare;
 pub mod crash;
 pub mod failset;
 pub mod filter;
+pub mod firecracker;
 pub mod fuzz;
 pub mod ids;
 pub mod leptos;
