@@ -19,7 +19,8 @@ pub fn set_va_bits(bits: usize) {
     }
 }
 
-unsafe fn clip_va(p: *mut u8, size: usize, committed: bool) -> *mut u8 {
+#[allow(dead_code)]
+pub(super) unsafe fn clip_va(p: *mut u8, size: usize, committed: bool) -> *mut u8 {
     if p.is_null() {
         return p;
     }
@@ -425,6 +426,37 @@ pub unsafe fn madvise_dontneed(p: *mut u8, size: usize) {
     }
     crate::stats::purge(size);
     libc::madvise(p as *mut libc::c_void, size, libc::MADV_DONTNEED);
+}
+
+/// C `_mi_prim_reset` without the Linux `EINVAL` fallback cache.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub unsafe fn madvise_free(p: *mut u8, size: usize) {
+    if p.is_null() || size == 0 {
+        return;
+    }
+    if libc::madvise(p as *mut libc::c_void, size, libc::MADV_FREE) != 0 {
+        libc::madvise(p as *mut libc::c_void, size, libc::MADV_DONTNEED);
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn now_ms() -> u64 {
+    monotonic_ms()
+}
+
+/// `CLOCK_MONOTONIC` in ms, offset by 1 so a working clock never reads 0.
+pub(super) fn monotonic_ms() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return 0;
+    }
+    (ts.tv_sec as u64)
+        .saturating_mul(1000)
+        .saturating_add(ts.tv_nsec as u64 / 1_000_000)
+        .saturating_add(1)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

@@ -371,8 +371,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
     let block_size = bin::bin_size(bin);
     let mut page = (*h).current[bin];
     if !page.is_null() {
-        page::collect(page);
-        let p = page::pop_local(page);
+        let p = page::pop_or_collect(page);
         if !p.is_null() {
             crate::stats::malloc_add(block_size);
             (*h).stats.add_malloc(block_size);
@@ -386,8 +385,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
     page = (*h).lists[bin];
     let mut n = 0u32;
     while !page.is_null() {
-        page::collect(page);
-        let p = page::pop_local(page);
+        let p = page::pop_or_collect(page);
         if !p.is_null() {
             (*h).current[bin] = page;
             crate::stats::malloc_add(block_size);
@@ -1331,14 +1329,16 @@ pub unsafe fn collect_heap(h: *mut ThreadHeap, force: bool) {
                 }
                 page::destroy(page);
             } else if (*page).used == 0 {
-                let n = ((*page).capacity as usize).saturating_mul((*page).block_size);
-                if n >= os::min_purge_size() {
-                    os::purge((*page).area, n);
-                    page::after_purge(page);
-                }
+                // C `purge_delay`: the first collect arms a deadline; a later
+                // collect past it purges (decommit or reset per `purge_decommits`).
+                let _ = page::try_purge_empty(page, force);
             }
             page = next;
         }
+    }
+    // C `mi_theap_collect_ex`: merge theap stats into the parent heap.
+    if crate::stats::collect_merges_stats() {
+        theap_stats_merge_to_heap(h);
     }
 }
 

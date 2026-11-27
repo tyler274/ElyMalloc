@@ -86,6 +86,9 @@ pub struct Page {
     pub key1: usize,
     pub key2: usize,
     pub subproc: *mut crate::subproc::Subproc,
+    /// Delayed purge deadline in [`os::now_ms`] ms while this page sits empty
+    /// (C arena `purge_expire`); 0 = not scheduled.
+    pub purge_expire: u64,
 }
 
 /// Live-page sentinel (`'MIPA'`). Cleared implicitly by unmap.
@@ -96,6 +99,8 @@ const FLAG_GUARDED: u32 = 4;
 /// Empty cached page whose `area` was `MADV_DONTNEED`'d; free-list next pointers
 /// in the blocks are gone until [`revive_purged`].
 const FLAG_PURGED: u32 = 8;
+/// Memory from a large/huge OS page arena (C `memid.is_pinned`): never purged.
+const FLAG_PINNED: u32 = 16;
 
 /// Match C `MI_DEBUG_UNINIT` / `MI_DEBUG_FREED` / `MI_DEBUG_PADDING`.
 pub const DEBUG_UNINIT: u8 = 0xD0;
@@ -161,6 +166,20 @@ impl Page {
     #[inline]
     fn set_arena(&self) {
         self.flags.fetch_or(FLAG_ARENA, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn is_pinned(&self) -> bool {
+        self.flags.load(Ordering::Relaxed) & FLAG_PINNED != 0
+    }
+
+    /// Mark arena-backed memory pinned when the arena uses large OS pages.
+    #[inline]
+    unsafe fn set_arena_from(&self, arena: *mut Arena) {
+        self.set_arena();
+        if arena::is_valid(arena) && (*arena).is_large {
+            self.flags.fetch_or(FLAG_PINNED, Ordering::Release);
+        }
     }
 
     /// Sampled allocation with a `PROT_NONE` OS page after the object (C `MI_GUARDED`).
@@ -458,7 +477,7 @@ pub unsafe fn create(block_size: usize, map_size: usize, arena: *mut Arena) -> *
     (*page).map_size = map_size;
     (*page).flags = AtomicU32::new(0);
     if from_arena {
-        (*page).set_arena();
+        (*page).set_arena_from(arena);
     }
     init_keys(page);
     init_local_free(page, area, block_size, capacity);
@@ -540,7 +559,7 @@ pub unsafe fn create_huge(
     (*page).map_size = total;
     (*page).flags = AtomicU32::new(0);
     if from_arena {
-        (*page).set_arena();
+        (*page).set_arena_from(arena);
     } else {
         crate::stats::pages_os_allocated_add();
     }
@@ -559,7 +578,49 @@ pub unsafe fn after_purge(page: *mut Page) {
         return;
     }
     (*page).local_free = ptr::null_mut();
+    (*page).purge_expire = 0;
     (*page).set_purged(true);
+}
+
+/// Delayed purge of an empty, still-cached page (C arena `mi_arena_schedule_purge`
+/// / `mi_arenas_try_purge`). The first call arms a deadline of
+/// `purge_delay * arena_purge_mult` ms; a later call at or after it purges.
+/// `force` (or a delay of 0) purges now; `purge_delay < 0` never purges.
+/// Returns true if the page was purged.
+pub unsafe fn try_purge_empty(page: *mut Page, force: bool) -> bool {
+    if page.is_null()
+        || (*page).used != 0
+        || (*page).is_purged()
+        || (*page).is_pinned()
+        || (*page).capacity == 1
+    {
+        return false;
+    }
+    let n = ((*page).capacity as usize).saturating_mul((*page).block_size);
+    if n < os::min_purge_size() {
+        return false;
+    }
+    match os::purge_step(
+        (*page).purge_expire,
+        os::now_ms(),
+        os::purge_delay_ms(),
+        force,
+    ) {
+        os::PurgeStep::Never | os::PurgeStep::Wait => false,
+        os::PurgeStep::Schedule(t) => {
+            (*page).purge_expire = t;
+            false
+        }
+        os::PurgeStep::Now => {
+            let purged = os::purge((*page).area, n);
+            if purged {
+                after_purge(page);
+            } else {
+                (*page).purge_expire = 0;
+            }
+            purged
+        }
+    }
 }
 
 /// Commit a purged empty page and rebuild `local_free` (C re-extends after reset).
@@ -652,6 +713,8 @@ pub unsafe fn pop_local(page: *mut Page) -> *mut u8 {
     (*page).used = (*page).used.saturating_add(1);
     let p = b as *mut u8;
     if (*page).used == 1 {
+        // Page is live again: cancel any pending delayed purge.
+        (*page).purge_expire = 0;
         let n = ((*page).capacity as usize).saturating_mul((*page).block_size);
         os::reuse((*page).area, n);
     }
@@ -662,6 +725,28 @@ pub unsafe fn pop_local(page: *mut Page) -> *mut u8 {
         DEBUG_UNINIT,
     );
     p
+}
+
+/// Owning-thread alloc fast path (C `mi_page_malloc` + `_mi_page_free_collect`).
+///
+/// Owner frees land on `local_free` and are popped directly here without
+/// touching the atomic `thread_free`. Only when `local_free` is empty do we
+/// swap in `thread_free` (C collects when `page->free == NULL`), so the
+/// common malloc/free ping-pong does not pay an `AcqRel` swap per call.
+#[inline]
+pub unsafe fn pop_or_collect(page: *mut Page) -> *mut u8 {
+    if page.is_null() {
+        return ptr::null_mut();
+    }
+    let p = pop_local(page);
+    if !p.is_null() {
+        return p;
+    }
+    if (*page).thread_free.load(Ordering::Relaxed).is_null() {
+        return ptr::null_mut();
+    }
+    collect(page);
+    pop_local(page)
 }
 
 #[inline]

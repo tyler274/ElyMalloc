@@ -8,11 +8,23 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-pub const OPTION_COUNT: usize = 49;
+pub const OPTION_COUNT: usize = 50;
+
+/// C `mi_option_e` indices used by the rewrite.
+pub const OPTION_PURGE_DECOMMITS: i32 = 5;
+pub const OPTION_ALLOW_LARGE_OS_PAGES: i32 = 6;
+pub const OPTION_PURGE_DELAY: i32 = 15;
+pub const OPTION_USE_NUMA_NODES: i32 = 16;
+pub const OPTION_ARENA_PURGE_MULT: i32 = 24;
+pub const OPTION_ALLOW_THP: i32 = 43;
+pub const OPTION_MINIMAL_PURGE_SIZE: i32 = 44;
+pub const OPTION_COLLECT_MERGES_STATS: i32 = 47;
+/// C `_mi_option_last`: first index past the C enum.
+pub const C_OPTION_LAST: i32 = 48;
 
 /// Names matching `mi_option_e` in `include/mimalloc.h` (index 0 .. `_mi_option_last-1`),
 /// then rewrite-only [`crate::quarantine::OPTION_QUARANTINE`] / [`crate::quarantine::OPTION_ZERO_ON_FREE`].
-pub const NAMES: [&str; 49] = [
+pub const NAMES: [&str; OPTION_COUNT] = [
     "show_errors",
     "show_stats",
     "verbose",
@@ -60,6 +72,7 @@ pub const NAMES: [&str; 49] = [
     "minimal_purge_size",
     "arena_max_object_size",
     "arena_is_numa_local",
+    "collect_merges_stats",
     // Rewrite-only (not in C `mi_option_e`). Default 0 = off.
     "quarantine",
     "zero_on_free",
@@ -73,8 +86,10 @@ pub fn init() {
     if INIT_DONE.swap(true, Ordering::AcqRel) {
         return;
     }
-    set(5, 1); // purge_decommits
-    set(15, 10); // purge_delay
+    set(OPTION_PURGE_DECOMMITS, 1);
+    set(OPTION_PURGE_DELAY, 10);
+    set(OPTION_ARENA_PURGE_MULT, 4); // C `src/options.c` default
+    set(OPTION_COLLECT_MERGES_STATS, 1);
     set(18, 100); // os_tag
     set(32, 0); // guarded_sample_rate (C default 0 unless MI_GUARDED)
     set(34, 10000); // generic_collect

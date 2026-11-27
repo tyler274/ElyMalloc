@@ -239,7 +239,25 @@ pub unsafe fn madvise_dontneed(p: *mut u8, size: usize) {
         return;
     }
     crate::stats::purge(size);
-    // Decommit would require recommit; leave pages committed (C `MEM_RESET` optional).
+    // Decommit would require recommit; leave pages committed and reset instead.
+    madvise_free(p, size);
+}
+
+/// C `_mi_prim_reset` on Windows: `VirtualAlloc(MEM_RESET)` keeps the commit.
+pub unsafe fn madvise_free(p: *mut u8, size: usize) {
+    if p.is_null() || size == 0 {
+        return;
+    }
+    let _ = VirtualAlloc(
+        p as *mut core::ffi::c_void,
+        size,
+        windows_sys::Win32::System::Memory::MEM_RESET,
+        PAGE_READWRITE,
+    );
+}
+
+pub fn now_ms() -> u64 {
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64().saturating_add(1) }
 }
 
 pub unsafe fn protect(p: *mut u8, size: usize) -> bool {

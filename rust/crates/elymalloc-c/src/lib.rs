@@ -1235,46 +1235,73 @@ pub unsafe extern "C" fn mi_subproc_visit_heaps(
 #[no_mangle]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages_at(
     pages: usize,
-    _numa_node: i32,
-    _timeout_msecs: usize,
+    numa_node: i32,
+    timeout_msecs: usize,
 ) -> i32 {
     mi_reserve_huge_os_pages_at_ex(
         pages,
-        _numa_node,
-        _timeout_msecs,
+        numa_node,
+        timeout_msecs,
         false,
         core::ptr::null_mut(),
     )
 }
 
+/// C: split `pages` evenly over `numa_nodes` (0 = detected node count).
 #[no_mangle]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages_interleave(
     pages: usize,
-    _numa_nodes: usize,
+    numa_nodes: usize,
     timeout_msecs: usize,
 ) -> i32 {
-    mi_reserve_huge_os_pages_at(pages, -1, timeout_msecs)
+    elymalloc_core::mi_arena::reserve_huge_os_pages_interleave(pages, numa_nodes, timeout_msecs)
 }
 
+/// C: real 1 GiB (or 2 MiB fallback) hugetlb pages bound to `numa_node`;
+/// `ENOMEM` when the OS has none configured (no silent normal-page fallback).
 #[no_mangle]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages_at_ex(
     pages: usize,
-    _numa_node: i32,
-    _timeout_msecs: usize,
+    numa_node: i32,
+    timeout_msecs: usize,
     exclusive: bool,
     arena_id: *mut *mut c_void,
 ) -> i32 {
-    let size = pages.saturating_mul(1024 * 1024 * 1024);
-    mi_reserve_os_memory_ex(size, true, true, exclusive, arena_id)
+    if !arena_id.is_null() {
+        *arena_id = core::ptr::null_mut();
+    }
+    match elymalloc_core::mi_arena::reserve_huge_os_pages_at(
+        pages,
+        numa_node,
+        timeout_msecs,
+        exclusive,
+    ) {
+        Ok(a) => {
+            if !arena_id.is_null() {
+                *arena_id = a as *mut c_void;
+            }
+            0
+        }
+        Err(e) => e,
+    }
 }
 
+/// Deprecated C API: interleave over all nodes, `max_secs` as the timeout.
 #[no_mangle]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages(
     pages: usize,
-    _max_secs: f64,
+    max_secs: f64,
     pages_reserved: *mut usize,
 ) -> i32 {
-    let rc = mi_reserve_huge_os_pages_at(pages, -1, 0);
+    if !pages_reserved.is_null() {
+        *pages_reserved = 0;
+    }
+    let timeout = if max_secs > 0.0 {
+        (max_secs * 1000.0) as usize
+    } else {
+        0
+    };
+    let rc = mi_reserve_huge_os_pages_interleave(pages, 0, timeout);
     if !pages_reserved.is_null() {
         *pages_reserved = if rc == 0 { pages } else { 0 };
     }
