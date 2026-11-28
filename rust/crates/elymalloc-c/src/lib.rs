@@ -397,14 +397,34 @@ unsafe fn cxx_get_new_handler() -> Option<NewHandler> {
     None
 }
 
-unsafe fn try_new_handler(nothrow: bool) -> bool {
-    match cxx_get_new_handler() {
-        None => {
-            if !nothrow {
-                elymalloc_core_abort();
-            }
-            false
+/// No `new_handler`: throwing `operator new` must raise `std::bad_alloc`
+/// (libstdc++ / libc++ helper), not exit. Plain C callers without a C++
+/// runtime still abort.
+unsafe fn cxx_throw_bad_alloc() -> ! {
+    #[cfg(unix)]
+    for name in [
+        b"_ZSt17__throw_bad_allocv\0".as_slice(),
+        b"_ZNSt3__117__throw_bad_allocEv\0".as_slice(),
+    ] {
+        let p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr() as *const libc::c_char);
+        if !p.is_null() {
+            let throw: NewHandler = core::mem::transmute(p);
+            throw();
         }
+    }
+    elymalloc_core_abort()
+}
+
+unsafe fn try_new_handler(nothrow: bool) -> bool {
+    // A handler may throw `bad_alloc`, which must not escape a `nothrow`
+    // (noexcept) `operator new` and Rust cannot catch it, so `nothrow`
+    // returns null without calling the handler (glibc/jemalloc behaviour;
+    // C mimalloc's C++ build catches the throw instead).
+    if nothrow {
+        return false;
+    }
+    match cxx_get_new_handler() {
+        None => cxx_throw_bad_alloc(),
         Some(h) => {
             h();
             true

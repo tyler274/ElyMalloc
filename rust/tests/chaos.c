@@ -1,12 +1,48 @@
 /* Seeded malloc/free/realloc/aligned chaos under LD_PRELOAD / DYLD insert.
    Invariants: alignment, usable_size >= request, realloc keeps a prefix,
    calloc is zero, live blocks do not alias. Optional pthreads + cross-thread
-   free unless MIMALLOC_QEMU=1. MIMALLOC_CHAOS_STEPS / MIMALLOC_CHAOS_SEED. */
+   free unless MIMALLOC_QEMU=1. MIMALLOC_CHAOS_STEPS / MIMALLOC_CHAOS_SEED.
+   Default build links the DSO and calls `mi_*`. `-DCHAOS_LIBC` calls only
+   libc names (malloc/realloc/calloc/posix_memalign/malloc_usable_size) so the
+   same probe runs under LD_PRELOAD without linking the allocator; with
+   `MI_INTERPOSE_SO` set it also requires those names bind to that DSO. */
+#if defined(CHAOS_LIBC) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* dladdr (interpose.h) */
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef CHAOS_LIBC
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#define malloc_usable_size(p) malloc_size(p)
+#else
+#include <malloc.h>
+#endif
+#include "interpose.h"
+static void* chaos_aligned(size_t n, size_t a) {
+  void* p = NULL;
+  return posix_memalign(&p, a, n) == 0 ? p : NULL;
+}
+#define CHAOS_MALLOC(n) malloc(n)
+#define CHAOS_CALLOC(c, n) calloc(c, n)
+#define CHAOS_REALLOC(p, n) realloc(p, n)
+#define CHAOS_FREE(p) free(p)
+#define CHAOS_ALIGNED(n, a) chaos_aligned(n, a)
+#define CHAOS_USABLE(p) malloc_usable_size(p)
+#define CHAOS_COLLECT() ((void)0)
+#else
 #include "mimalloc.h"
+#define CHAOS_MALLOC(n) mi_malloc(n)
+#define CHAOS_CALLOC(c, n) mi_calloc(c, n)
+#define CHAOS_REALLOC(p, n) mi_realloc(p, n)
+#define CHAOS_FREE(p) mi_free(p)
+#define CHAOS_ALIGNED(n, a) mi_malloc_aligned(n, a)
+#define CHAOS_USABLE(p) mi_usable_size(p)
+#define CHAOS_COLLECT() mi_collect(0)
+#endif
 
 #ifndef _WIN32
 #include <pthread.h>
@@ -106,19 +142,32 @@ static unsigned env_u32(const char* name, unsigned def) {
 }
 
 static void check_overlap(struct live* live, int nlive, unsigned char* p, size_t n) {
-  size_t unew = mi_usable_size(p);
+  size_t unew = CHAOS_USABLE(p);
   uintptr_t a0 = (uintptr_t)p;
   uintptr_t a1 = a0 + (unew == 0 ? 1 : unew);
   int i;
   (void)n;
   for (i = 0; i < nlive; i++) {
     uintptr_t b0 = (uintptr_t)live[i].p;
-    size_t un = mi_usable_size(live[i].p);
+    size_t un = CHAOS_USABLE(live[i].p);
     uintptr_t b1 = b0 + (un == 0 ? 1 : un);
     if (!(a1 <= b0 || b1 <= a0)) {
       die("overlap");
     }
   }
+}
+
+/* mimalloc: 16 for every size. libc mode: fundamental alignment only for
+   objects that fit (jemalloc returns 8-aligned blocks for n <= 8). */
+static size_t malloc_align(size_t n) {
+#ifdef CHAOS_LIBC
+  size_t a = 1;
+  while (a < 16 && a * 2 <= n) a *= 2;
+  return a;
+#else
+  (void)n;
+  return 16;
+#endif
 }
 
 static void push_live(struct live* live, int* nlive, unsigned char* p, size_t n, size_t align,
@@ -129,7 +178,7 @@ static void push_live(struct live* live, int* nlive, unsigned char* p, size_t n,
   if (((uintptr_t)p % (align ? align : 16)) != 0) {
     die("align");
   }
-  if (mi_usable_size(p) < n) {
+  if (CHAOS_USABLE(p) < n) {
     die("usable");
   }
   check_overlap(live, *nlive, p, n);
@@ -158,21 +207,21 @@ static void run_ops(unsigned steps) {
     switch (op) {
       case 0: {
         size_t n = rng_size();
-        unsigned char* p = (unsigned char*)mi_malloc(n);
+        unsigned char* p = (unsigned char*)CHAOS_MALLOC(n);
         if (p == NULL) {
           die("malloc");
         }
-        if (((uintptr_t)p % 16) != 0) {
+        if (((uintptr_t)p % malloc_align(n)) != 0) {
           die("malloc align");
         }
         tag++;
-        push_live(live, &nlive, p, n, 16, tag);
+        push_live(live, &nlive, p, n, malloc_align(n), tag);
         break;
       }
       case 1: {
         int i = (int)(splitmix() % (unsigned)nlive);
         check(live[i].p, live[i].n, live[i].tag, "free");
-        mi_free(live[i].p);
+        CHAOS_FREE(live[i].p);
         live[i] = live[nlive - 1];
         nlive--;
         break;
@@ -182,9 +231,15 @@ static void run_ops(unsigned steps) {
         size_t nn = rng_size();
         size_t keep = live[i].n < nn ? live[i].n : nn;
         check(live[i].p, live[i].n, live[i].tag, "realloc-src");
-        unsigned char* q = (unsigned char*)mi_realloc(live[i].p, nn);
+        unsigned char* q = (unsigned char*)CHAOS_REALLOC(live[i].p, nn);
         if (q == NULL && nn != 0) {
           die("realloc");
+        }
+        if (q == NULL) {
+          /* glibc: realloc(p, 0) frees p and returns NULL. */
+          live[i] = live[nlive - 1];
+          nlive--;
+          break;
         }
         if (keep > 0) {
           check(q, keep, live[i].tag, "realloc-keep");
@@ -192,12 +247,12 @@ static void run_ops(unsigned steps) {
         live[i] = live[nlive - 1];
         nlive--;
         tag++;
-        push_live(live, &nlive, q, nn, 16, tag);
+        push_live(live, &nlive, q, nn, malloc_align(nn), tag);
         break;
       }
       case 3: {
         size_t n = rng_size();
-        unsigned char* p = (unsigned char*)mi_calloc(1, n);
+        unsigned char* p = (unsigned char*)CHAOS_CALLOC(1, n);
         size_t i;
         if (p == NULL) {
           die("calloc");
@@ -208,13 +263,13 @@ static void run_ops(unsigned steps) {
           }
         }
         tag++;
-        push_live(live, &nlive, p, n, 16, tag);
+        push_live(live, &nlive, p, n, malloc_align(n), tag);
         break;
       }
       case 4: {
         size_t a = rng_align();
         size_t n = rng_size();
-        unsigned char* p = (unsigned char*)mi_malloc_aligned(n, a);
+        unsigned char* p = (unsigned char*)CHAOS_ALIGNED(n, a);
         if (p == NULL) {
           die("aligned");
         }
@@ -223,7 +278,7 @@ static void run_ops(unsigned steps) {
         break;
       }
       default:
-        mi_collect(0);
+        CHAOS_COLLECT();
         break;
     }
   }
@@ -231,7 +286,7 @@ static void run_ops(unsigned steps) {
   while (nlive > 0) {
     nlive--;
     check(live[nlive].p, live[nlive].n, live[nlive].tag, "drain");
-    mi_free(live[nlive].p);
+    CHAOS_FREE(live[nlive].p);
   }
 }
 
@@ -252,7 +307,7 @@ static void* producer(void* vp) {
   unsigned char** bag = (unsigned char**)vp;
   int i;
   for (i = 0; i < 64; i++) {
-    unsigned char* p = (unsigned char*)mi_malloc(32);
+    unsigned char* p = (unsigned char*)CHAOS_MALLOC(32);
     if (p == NULL) {
       die("xthread malloc");
     }
@@ -273,7 +328,18 @@ int main(void) {
     }
   }
 
+#ifdef CHAOS_LIBC
+  {
+    static const char* const names[] = {"malloc", "calloc", "realloc", "free",
+                                        "posix_memalign", "malloc_usable_size"};
+    size_t i;
+    if (getenv("MI_INTERPOSE_SO") != NULL) {
+      for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) (void)mi_interposed(names[i]);
+    }
+  }
+#else
   mi_option_disable(mi_option_verbose);
+#endif
   run_ops(steps);
 
 #ifndef _WIN32
@@ -309,7 +375,7 @@ int main(void) {
         if (bag[i] == NULL || bag[i][0] != (unsigned char)(i + 1)) {
           die("xthread cookie");
         }
-        mi_free(bag[i]);
+        CHAOS_FREE(bag[i]);
       }
     }
   }
