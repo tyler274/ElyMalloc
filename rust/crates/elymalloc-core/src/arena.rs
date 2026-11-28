@@ -34,6 +34,9 @@ pub struct Arena {
     pub numa_node: i32,
     bump: AtomicUsize,
     next: *mut Arena,
+    /// Backed by explicit large/huge OS pages (`MAP_HUGETLB`): pinned, never
+    /// purged (C `memid.is_pinned`).
+    pub is_large: bool,
 }
 
 static LOCK: SpinLock = SpinLock::new();
@@ -68,17 +71,34 @@ pub fn is_valid(a: *const Arena) -> bool {
 }
 
 /// `mi_reserve_os_memory_ex`: `mmap` a new owned arena.
-pub unsafe fn reserve(
-    size: usize,
-    commit: bool,
-    _allow_large: bool,
-    exclusive: bool,
-) -> *mut Arena {
+///
+/// With `allow_large` and `commit` (C forces `allow_large=false` when not
+/// committing), a 2 MiB-multiple reservation first tries explicit large OS
+/// pages (`MAP_HUGETLB`) when `allow_large_os_pages` is set, then falls back to
+/// a normal map advised with `MADV_HUGEPAGE` when `allow_thp` is non-zero
+/// (C `unix_mmap`).
+pub unsafe fn reserve(size: usize, commit: bool, allow_large: bool, exclusive: bool) -> *mut Arena {
     crate::init();
     if size == 0 {
         return ptr::null_mut();
     }
     let size = align_up(size.max(SLICE_SIZE), SLICE_SIZE);
+    let allow_large = allow_large && commit;
+    let large_fit = size % os::LARGE_OS_PAGE_SIZE == 0;
+    if allow_large
+        && large_fit
+        && crate::options::is_enabled(crate::options::OPTION_ALLOW_LARGE_OS_PAGES)
+    {
+        let p = os::mmap_large(size, false, false);
+        if !p.is_null() {
+            let a = register(p, size, true, exclusive, true, -1, true);
+            if a.is_null() {
+                os::munmap(p, size);
+                os::enomem();
+            }
+            return a;
+        }
+    }
     let extra = if commit { 0 } else { os::MAP_NORESERVE };
     let prot = if commit {
         os::PROT_READ | os::PROT_WRITE
@@ -89,20 +109,116 @@ pub unsafe fn reserve(
         os::enomem();
         return ptr::null_mut();
     };
-    let a = meta_alloc();
+    if allow_large && large_fit && crate::options::is_enabled(crate::options::OPTION_ALLOW_THP) {
+        let _ = os::advise_hugepage(map.as_ptr(), size);
+    }
+    let a = register(map.as_ptr(), size, commit, exclusive, true, -1, false);
     if a.is_null() {
         os::enomem();
         return ptr::null_mut();
     }
-    let base = map.leak();
+    let _ = map.leak();
+    a
+}
+
+/// `mi_reserve_huge_os_pages_at_ex`: `pages` huge (1 GiB) OS pages bound to
+/// `numa_node` (`-1` = any; otherwise taken modulo the node count, as in C).
+///
+/// Tries 1 GiB hugetlb pages, then 2 MiB ones (C `unix_mmap` large-only path).
+/// Returns `Err(ENOMEM)` when the OS has no huge pages, like C: there is no
+/// silent fallback to normal pages. One contiguous `mmap` means `timeout_ms`
+/// has nothing to bound (C uses it between per-page maps).
+pub unsafe fn reserve_huge_os_pages_at(
+    pages: usize,
+    numa_node: i32,
+    _timeout_ms: usize,
+    exclusive: bool,
+) -> Result<*mut Arena, i32> {
+    crate::init();
+    if pages == 0 {
+        return Ok(ptr::null_mut());
+    }
+    let mut node = if numa_node < -1 { -1 } else { numa_node };
+    if node >= 0 {
+        node = (node as usize % os::numa_node_count().max(1)) as i32;
+    }
+    let Some(size) = pages.checked_mul(os::HUGE_OS_PAGE_SIZE) else {
+        return Err(os::ENOMEM);
+    };
+    let p = os::mmap_large(size, true, true);
+    if p.is_null() {
+        return Err(os::ENOMEM);
+    }
+    if node >= 0 {
+        let _ = os::bind_numa_preferred(p, size, node);
+    }
+    let a = register(p, size, true, exclusive, true, node, true);
+    if a.is_null() {
+        os::munmap(p, size);
+        return Err(os::ENOMEM);
+    }
+    Ok(a)
+}
+
+/// `mi_reserve_huge_os_pages_interleave`: spread `pages` over `numa_nodes`
+/// (0 = detected count) like C, stopping at the first error.
+pub unsafe fn reserve_huge_os_pages_interleave(
+    pages: usize,
+    numa_nodes: usize,
+    timeout_ms: usize,
+) -> i32 {
+    if pages == 0 {
+        return 0;
+    }
+    let count = if numa_nodes > 0 && numa_nodes <= i32::MAX as usize {
+        numa_nodes
+    } else {
+        os::numa_node_count()
+    }
+    .max(1);
+    let per = pages / count;
+    let rem = pages % count;
+    let timeout_per = if timeout_ms == 0 {
+        0
+    } else {
+        timeout_ms / count + 50
+    };
+    let mut left = pages;
+    let mut node = 0usize;
+    while node < count && left > 0 {
+        let n = per + usize::from(node < rem);
+        if let Err(e) = reserve_huge_os_pages_at(n, node as i32, timeout_per, false) {
+            return e;
+        }
+        left = left.saturating_sub(n);
+        node += 1;
+    }
+    0
+}
+
+/// Fill arena metadata for a mapping we own and publish it.
+unsafe fn register(
+    base: *mut u8,
+    size: usize,
+    commit: bool,
+    exclusive: bool,
+    owned: bool,
+    numa_node: i32,
+    is_large: bool,
+) -> *mut Arena {
+    let a = meta_alloc();
+    if a.is_null() {
+        return ptr::null_mut();
+    }
     (*a).magic = ARENA_MAGIC;
     (*a).exclusive = exclusive;
     (*a).committed = commit;
-    (*a).owned = true;
+    (*a).owned = owned;
     (*a).base = base;
     (*a).size = size;
     (*a).subproc = crate::subproc::current_ptr();
-    (*a).numa_node = -1;
+    (*a).numa_node = numa_node;
+    (*a).is_large = is_large;
     (*a).bump = AtomicUsize::new(0);
     crate::stats::arena_add();
     loop {

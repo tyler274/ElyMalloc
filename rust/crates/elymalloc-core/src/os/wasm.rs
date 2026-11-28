@@ -140,6 +140,14 @@ pub unsafe fn madvise_dontneed(p: *mut u8, size: usize) {
     crate::stats::purge(size);
 }
 
+/// Linear memory cannot be reset.
+pub unsafe fn madvise_free(_p: *mut u8, _size: usize) {}
+
+/// No clock without WASI imports: 0 makes delayed purge immediate.
+pub fn now_ms() -> u64 {
+    0
+}
+
 pub fn set_errno(err: i32) {
     ERRNO.store(err, Ordering::Relaxed);
 }

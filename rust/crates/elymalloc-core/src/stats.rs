@@ -23,6 +23,8 @@ static COMMITTED_PEAK: AtomicI64 = AtomicI64::new(0);
 static MMAP_CALLS: AtomicI64 = AtomicI64::new(0);
 static PURGED: AtomicI64 = AtomicI64::new(0);
 static PURGE_CALLS: AtomicI64 = AtomicI64::new(0);
+static RESET: AtomicI64 = AtomicI64::new(0);
+static RESET_CALLS: AtomicI64 = AtomicI64::new(0);
 static ARENA_COUNT: AtomicI64 = AtomicI64::new(0);
 
 fn peak_add(current: &AtomicI64, peak: &AtomicI64, total: Option<&AtomicI64>, n: i64) {
@@ -163,11 +165,20 @@ pub unsafe fn fill(out: *mut Stats) {
     (*out).mmap_calls.total = MMAP_CALLS.load(Ordering::Relaxed);
     (*out).purged.total = PURGED.load(Ordering::Relaxed);
     (*out).purge_calls.total = PURGE_CALLS.load(Ordering::Relaxed);
+    (*out).reset.total = RESET.load(Ordering::Relaxed);
+    (*out).reset_calls.total = RESET_CALLS.load(Ordering::Relaxed);
     (*out).arena_count.total = ARENA_COUNT.load(Ordering::Relaxed);
     (*out).malloc_guarded_count.total = GUARDED_COUNT.load(Ordering::Relaxed);
     (*out).pages_os_allocated.current = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
     (*out).pages_os_allocated.total = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
     (*out).profile_samples.total = PROFILE_SAMPLES.load(Ordering::Relaxed);
+}
+
+/// `mi_option_collect_merges_stats`: theap collection folds theap counters
+/// into the parent heap (C `mi_theap_collect_ex` -> `_mi_theap_merge_stats`).
+#[inline]
+pub fn collect_merges_stats() -> bool {
+    crate::options::is_enabled(crate::options::OPTION_COLLECT_MERGES_STATS)
 }
 
 pub unsafe fn clear(out: *mut Stats) {
@@ -324,6 +335,8 @@ pub fn reset() {
     MMAP_CALLS.store(0, Ordering::Relaxed);
     PURGED.store(0, Ordering::Relaxed);
     PURGE_CALLS.store(0, Ordering::Relaxed);
+    RESET.store(0, Ordering::Relaxed);
+    RESET_CALLS.store(0, Ordering::Relaxed);
     ARENA_COUNT.store(0, Ordering::Relaxed);
     GUARDED_COUNT.store(0, Ordering::Relaxed);
     PAGES_OS_ALLOCATED.store(0, Ordering::Relaxed);
@@ -398,6 +411,20 @@ pub fn commit_add(size: usize) {
 pub fn purge(size: usize) {
     PURGE_CALLS.fetch_add(1, Ordering::Relaxed);
     PURGED.fetch_add(size as i64, Ordering::Relaxed);
+}
+
+/// C `_mi_os_reset`: `reset` / `reset_calls` counters.
+pub fn reset_add(size: usize) {
+    RESET_CALLS.fetch_add(1, Ordering::Relaxed);
+    RESET.fetch_add(size as i64, Ordering::Relaxed);
+}
+
+pub fn reset_calls() -> i64 {
+    RESET_CALLS.load(Ordering::Relaxed)
+}
+
+pub fn purge_calls() -> i64 {
+    PURGE_CALLS.load(Ordering::Relaxed)
 }
 
 pub fn arena_add() {

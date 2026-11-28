@@ -40,6 +40,20 @@ pub unsafe fn madvise_dontneed(p: *mut u8, size: usize) {
     }
 }
 
+/// C `_mi_prim_reset` on Darwin: `MADV_FREE` (C keeps REUSABLE for decommit).
+pub unsafe fn madvise_free(p: *mut u8, size: usize) {
+    if p.is_null() || size == 0 {
+        return;
+    }
+    if libc::madvise(p as *mut libc::c_void, size, libc::MADV_FREE) != 0 {
+        libc::madvise(p as *mut libc::c_void, size, libc::MADV_DONTNEED);
+    }
+}
+
+pub fn now_ms() -> u64 {
+    unix::monotonic_ms()
+}
+
 pub fn va_bits() -> usize {
     47
 }

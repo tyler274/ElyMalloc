@@ -8,9 +8,9 @@
 use core::ptr;
 
 /// `mi_option` index: quarantine cap in KiB (0 = off).
-pub const OPTION_QUARANTINE: i32 = 47;
+pub const OPTION_QUARANTINE: i32 = crate::options::C_OPTION_LAST;
 /// `mi_option` index: fill user bytes with 0 on free before quarantine/page push.
-pub const OPTION_ZERO_ON_FREE: i32 = 48;
+pub const OPTION_ZERO_ON_FREE: i32 = crate::options::C_OPTION_LAST + 1;
 
 /// One delayed-free slot (`ptr` is a user pointer address; 0 is empty).
 #[derive(Clone, Copy, Debug, Default)]

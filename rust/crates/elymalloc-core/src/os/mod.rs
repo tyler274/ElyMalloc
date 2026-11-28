@@ -150,37 +150,141 @@ impl Drop for Mapping {
     }
 }
 
-/// `MADV_DONTNEED` / Apple reusable / no-op on wasm. Size 0 or null is a no-op.
-/// Page-aligns conservatively *inside* the range so we never reset off the mapping
-/// (C `_mi_os_reset` / v3.5.2 huge-page reset clamp).
-pub unsafe fn purge(p: *mut u8, size: usize) {
+/// Page-align conservatively *inside* `[p, p+size)` (C `mi_os_page_align_area_conservative`).
+fn align_inside(p: *mut u8, size: usize) -> Option<(*mut u8, usize)> {
     if p.is_null() || size == 0 {
-        return;
+        return None;
     }
     let os = page_size();
     if os == 0 {
-        return;
+        return None;
     }
     let start = crate::align_up(p as usize, os);
     let end = (p as usize).saturating_add(size) & !(os - 1);
     if end <= start {
-        return;
+        return None;
     }
-    madvise_dontneed(start as *mut u8, end - start);
+    Some((start as *mut u8, end - start))
+}
+
+/// C `_mi_os_purge`: decommit (`purge_decommits=1`, `MADV_DONTNEED`) or reset
+/// (`purge_decommits=0`, `MADV_FREE` / `MEM_RESET`). Returns false without
+/// touching memory when purging is disabled (`purge_delay < 0`) or the range
+/// has no whole OS page. Null / 0 is a no-op.
+///
+/// Page-aligns conservatively *inside* the range so we never reset off the
+/// mapping (C `_mi_os_reset` / v3.5.2 huge-page reset clamp).
+pub unsafe fn purge(p: *mut u8, size: usize) -> bool {
+    if crate::options::get(crate::options::OPTION_PURGE_DELAY) < 0 {
+        return false;
+    }
+    let Some((start, csize)) = align_inside(p, size) else {
+        return false;
+    };
+    if crate::options::is_enabled(crate::options::OPTION_PURGE_DECOMMITS) {
+        madvise_dontneed(start, csize);
+    } else {
+        crate::stats::purge(csize);
+        reset(start, csize);
+    }
+    true
+}
+
+/// C `_mi_os_reset`: hint that the range is unused but keep it committed.
+pub unsafe fn reset(p: *mut u8, size: usize) -> bool {
+    let Some((start, csize)) = align_inside(p, size) else {
+        return false;
+    };
+    crate::stats::reset_add(csize);
+    madvise_free(start, csize);
+    true
+}
+
+/// C `mi_arena_purge_delay`: `purge_delay * arena_purge_mult` in ms.
+/// `< 0` never purges, `0` purges immediately.
+pub fn purge_delay_ms() -> i64 {
+    let delay = crate::options::get(crate::options::OPTION_PURGE_DELAY);
+    let mult = crate::options::get(crate::options::OPTION_ARENA_PURGE_MULT);
+    if delay < 0 || mult < 0 {
+        return -1;
+    }
+    if delay == 0 || mult == 0 {
+        return 0;
+    }
+    delay.checked_mul(mult).unwrap_or(delay)
+}
+
+/// What to do with an empty page at collect time (see [`purge_step`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PurgeStep {
+    /// Purging disabled (`purge_delay < 0`).
+    Never,
+    /// Purge now and clear the deadline.
+    Now,
+    /// First sighting: arm the deadline at this monotonic ms.
+    Schedule(u64),
+    /// Deadline armed but not reached.
+    Wait,
+}
+
+/// Delayed-purge decision (C arena `purge_expire`). `expire == 0` means not
+/// scheduled. `now == 0` means the backend has no clock (wasm), so purge now.
+pub fn purge_step(expire: u64, now: u64, delay_ms: i64, force: bool) -> PurgeStep {
+    if delay_ms < 0 {
+        PurgeStep::Never
+    } else if force || delay_ms == 0 || now == 0 {
+        PurgeStep::Now
+    } else if expire == 0 {
+        PurgeStep::Schedule(now.saturating_add(delay_ms as u64).max(1))
+    } else if now >= expire {
+        PurgeStep::Now
+    } else {
+        PurgeStep::Wait
+    }
 }
 
 /// C `_mi_os_minimal_purge_size`. `allow_thp==2` (FULL) uses 2 MiB so
 /// `MADV_DONTNEED` does not split transparent huge pages (Linux only).
 pub fn min_purge_size() -> usize {
-    let explicit = crate::options::get_size(44);
+    let explicit = crate::options::get_size(crate::options::OPTION_MINIMAL_PURGE_SIZE);
     if explicit != 0 {
         crate::align_up(explicit, page_size())
-    } else if cfg!(target_os = "linux") && crate::options::get(43) == 2 {
-        2 * 1024 * 1024
+    } else if cfg!(target_os = "linux")
+        && crate::options::get(crate::options::OPTION_ALLOW_THP) == 2
+    {
+        LARGE_OS_PAGE_SIZE
     } else {
         page_size()
     }
 }
+
+/// Large (2 MiB) OS page (C `MI_UNIX_LARGE_PAGE_SIZE`).
+pub const LARGE_OS_PAGE_SIZE: usize = 2 * 1024 * 1024;
+/// Huge (1 GiB) OS page (C `MI_HUGE_OS_PAGE_SIZE`).
+pub const HUGE_OS_PAGE_SIZE: usize = 1024 * 1024 * 1024;
+
+/// Backends without `MAP_HUGETLB` / NUMA binding.
+#[cfg(not(all(target_os = "linux", not(kani))))]
+mod nolarge {
+    /// No explicit large-page support: always null.
+    pub unsafe fn mmap_large(_size: usize, _huge_1g: bool, _large_only: bool) -> *mut u8 {
+        core::ptr::null_mut()
+    }
+
+    pub unsafe fn advise_hugepage(_p: *mut u8, _size: usize) -> bool {
+        false
+    }
+
+    pub unsafe fn bind_numa_preferred(_p: *mut u8, _size: usize, _node: i32) -> bool {
+        false
+    }
+
+    pub fn numa_node_count() -> usize {
+        1
+    }
+}
+#[cfg(not(all(target_os = "linux", not(kani))))]
+pub use nolarge::*;
 
 #[cfg(all(target_os = "linux", not(kani)))]
 mod linux;

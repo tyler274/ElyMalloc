@@ -262,6 +262,12 @@ pub unsafe fn madvise_dontneed(p: *mut u8, size: usize) {
     crate::stats::purge(size);
 }
 
+pub unsafe fn madvise_free(_p: *mut u8, _size: usize) {}
+
+pub fn now_ms() -> u64 {
+    0
+}
+
 pub fn set_errno(err: i32) {
     ERRNO.store(err, Ordering::Relaxed);
 }

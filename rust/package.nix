@@ -157,6 +157,8 @@ rustPlatform.buildRustPackage {
   '';
   checkPhase = ''
     runHook preCheck
+    # option_names_match_c_enum reads mimalloc.h; src is only rust/.
+    export INCLUDE=${../include}
     # Core tests share the process heap; parallel rustc threads flake
     # (chaos_cross_thread_free cookies, heap_visit live counts).
     cargo test --offline -p elymalloc-core --release ${targetFlag} -- --test-threads=1

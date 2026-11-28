@@ -1459,4 +1459,272 @@ mod tests {
             let _ = crate::attach_profile(core::ptr::null_mut());
         }
     }
+
+    /// `mi_option_e` identifiers from `include/mimalloc.h`, in enum order, up
+    /// to (not including) `_mi_option_last`.
+    fn c_option_enum() -> Vec<std::string::String> {
+        // `INCLUDE` points at the C headers when the workspace is built without
+        // the repo root (Nix `src` is only `rust/`).
+        let path = match std::env::var("INCLUDE") {
+            Ok(dir) => std::format!("{dir}/mimalloc.h"),
+            Err(_) => concat!(env!("CARGO_MANIFEST_DIR"), "/../../../include/mimalloc.h").into(),
+        };
+        let src = std::fs::read_to_string(&path).expect("read include/mimalloc.h");
+        let body = src
+            .split("typedef enum mi_option_e {")
+            .nth(1)
+            .and_then(|s| s.split("} mi_option_t;").next())
+            .expect("mi_option_e in mimalloc.h");
+        let mut out = Vec::new();
+        for line in body.lines() {
+            let line = line.split("//").next().unwrap_or("").trim();
+            if line.starts_with("_mi_option_last") {
+                break;
+            }
+            if let Some(rest) = line.strip_prefix("mi_option_") {
+                let ident: std::string::String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .collect();
+                assert!(
+                    !line.contains('='),
+                    "explicit value before _mi_option_last: {line}"
+                );
+                out.push(ident);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn option_names_match_c_enum() {
+        let c = c_option_enum();
+        assert_eq!(c.len(), crate::options::C_OPTION_LAST as usize);
+        let pos = c.iter().position(|n| n == "collect_merges_stats");
+        assert_eq!(
+            pos,
+            Some(crate::options::OPTION_COLLECT_MERGES_STATS as usize)
+        );
+        assert_eq!(crate::options::OPTION_COLLECT_MERGES_STATS, 47);
+        for (i, name) in c.iter().enumerate() {
+            assert_eq!(crate::options::NAMES[i], name.as_str(), "option index {i}");
+        }
+        for (k, name) in [
+            (crate::options::OPTION_PURGE_DECOMMITS, "purge_decommits"),
+            (
+                crate::options::OPTION_ALLOW_LARGE_OS_PAGES,
+                "allow_large_os_pages",
+            ),
+            (crate::options::OPTION_PURGE_DELAY, "purge_delay"),
+            (crate::options::OPTION_USE_NUMA_NODES, "use_numa_nodes"),
+            (crate::options::OPTION_ARENA_PURGE_MULT, "arena_purge_mult"),
+            (crate::options::OPTION_ALLOW_THP, "allow_thp"),
+            (
+                crate::options::OPTION_MINIMAL_PURGE_SIZE,
+                "minimal_purge_size",
+            ),
+        ] {
+            assert_eq!(c[k as usize], name);
+        }
+        // Rewrite-only options live past the C enum.
+        assert_eq!(
+            crate::quarantine::OPTION_QUARANTINE,
+            crate::options::C_OPTION_LAST
+        );
+        assert_eq!(
+            crate::quarantine::OPTION_ZERO_ON_FREE,
+            crate::options::C_OPTION_LAST + 1
+        );
+        assert_eq!(
+            crate::options::OPTION_COUNT,
+            crate::options::C_OPTION_LAST as usize + 2
+        );
+        crate::init();
+        assert!(crate::options::is_enabled(
+            crate::options::OPTION_COLLECT_MERGES_STATS
+        ));
+    }
+
+    #[test]
+    fn purge_step_honors_delay() {
+        use crate::os::{purge_step, PurgeStep};
+        assert_eq!(purge_step(0, 100, -1, false), PurgeStep::Never);
+        assert_eq!(purge_step(0, 100, -1, true), PurgeStep::Never);
+        assert_eq!(purge_step(0, 100, 0, false), PurgeStep::Now);
+        assert_eq!(purge_step(0, 100, 40, true), PurgeStep::Now);
+        assert_eq!(purge_step(0, 100, 40, false), PurgeStep::Schedule(140));
+        assert_eq!(purge_step(140, 139, 40, false), PurgeStep::Wait);
+        assert_eq!(purge_step(140, 140, 40, false), PurgeStep::Now);
+        // No clock (wasm): purge immediately rather than never.
+        assert_eq!(purge_step(0, 0, 40, false), PurgeStep::Now);
+    }
+
+    struct OptRestore(std::vec::Vec<(i32, i64)>);
+    impl OptRestore {
+        fn save(opts: &[i32]) -> Self {
+            OptRestore(opts.iter().map(|&o| (o, crate::options::get(o))).collect())
+        }
+    }
+    impl Drop for OptRestore {
+        fn drop(&mut self) {
+            for &(o, v) in &self.0 {
+                crate::options::set(o, v);
+            }
+        }
+    }
+
+    #[test]
+    fn purge_delay_ms_is_delay_times_mult() {
+        use crate::options::{OPTION_ARENA_PURGE_MULT as MULT, OPTION_PURGE_DELAY as DELAY};
+        crate::init();
+        let _r = OptRestore::save(&[DELAY, MULT]);
+        assert_eq!(crate::options::get(MULT), 4, "C default arena_purge_mult");
+        crate::options::set(DELAY, 10);
+        assert_eq!(crate::os::purge_delay_ms(), 40);
+        crate::options::set(DELAY, 0);
+        assert_eq!(crate::os::purge_delay_ms(), 0);
+        crate::options::set(DELAY, -1);
+        assert_eq!(crate::os::purge_delay_ms(), -1);
+    }
+
+    #[test]
+    fn purge_splits_decommit_and_reset() {
+        use crate::options::{OPTION_PURGE_DECOMMITS as DEC, OPTION_PURGE_DELAY as DELAY};
+        crate::init();
+        let _r = OptRestore::save(&[DEC, DELAY]);
+        let os = crate::os::page_size();
+        let size = 4 * os;
+        let m = crate::os::Mapping::anon(size).expect("mmap");
+        let p = m.leak();
+        unsafe {
+            core::ptr::write_bytes(p, 0xAA, size);
+            crate::options::set(DELAY, 10);
+
+            crate::options::set(DEC, 1);
+            let (pc, rc) = (crate::stats::purge_calls(), crate::stats::reset_calls());
+            assert!(crate::os::purge(p, size));
+            assert!(crate::stats::purge_calls() > pc, "decommit counts as purge");
+            assert_eq!(crate::stats::reset_calls(), rc, "decommit is not a reset");
+            #[cfg(target_os = "linux")]
+            assert_eq!(*p, 0, "MADV_DONTNEED zero-fills private anon memory");
+
+            core::ptr::write_bytes(p, 0xBB, size);
+            crate::options::set(DEC, 0);
+            let rc = crate::stats::reset_calls();
+            assert!(crate::os::purge(p, size));
+            assert!(crate::stats::reset_calls() > rc, "purge_decommits=0 resets");
+            // Reset keeps the range committed: writable without a recommit.
+            core::ptr::write_bytes(p, 0xCC, size);
+            assert_eq!(*p.add(size - 1), 0xCC);
+
+            crate::options::set(DELAY, -1);
+            let (pc, rc) = (crate::stats::purge_calls(), crate::stats::reset_calls());
+            assert!(!crate::os::purge(p, size), "purge_delay<0 never purges");
+            assert_eq!(*p, 0xCC);
+            assert_eq!(crate::stats::purge_calls(), pc);
+            assert_eq!(crate::stats::reset_calls(), rc);
+
+            // Sub-page ranges have no whole OS page inside them.
+            crate::options::set(DELAY, 10);
+            assert!(!crate::os::purge(p.add(1), os));
+        }
+    }
+
+    #[test]
+    fn empty_page_purge_is_delayed() {
+        use crate::options::{
+            OPTION_ARENA_PURGE_MULT as MULT, OPTION_MINIMAL_PURGE_SIZE as MINP,
+            OPTION_PURGE_DELAY as DELAY,
+        };
+        crate::init();
+        let _r = OptRestore::save(&[DELAY, MULT, MINP]);
+        crate::options::set(DELAY, 10);
+        crate::options::set(MULT, 4);
+        crate::options::set(MINP, 4); // 4 KiB so a small page qualifies
+        unsafe {
+            let h = crate::heap_new();
+            let prev = crate::theap_set_default(crate::heap_theap(h));
+            let p = crate::heap_malloc(h, 64);
+            assert!(!p.is_null());
+            let page = crate::page_map::get(p);
+            assert!(!page.is_null());
+            alloc::free(p);
+            assert_eq!((*page).used, 0);
+            assert!(!(*page).is_purged());
+
+            if crate::os::now_ms() == 0 {
+                // No monotonic clock: delayed purge degrades to immediate.
+                assert!(crate::page::try_purge_empty(page, false));
+            } else {
+                assert!(
+                    !crate::page::try_purge_empty(page, false),
+                    "first sighting arms"
+                );
+                let expire = (*page).purge_expire;
+                assert!(expire != 0);
+                assert!(
+                    !crate::page::try_purge_empty(page, false),
+                    "deadline not reached"
+                );
+                assert_eq!((*page).purge_expire, expire);
+                assert!(!(*page).is_purged());
+
+                // Reuse cancels the pending purge.
+                let q = crate::heap_malloc(h, 64);
+                assert_eq!(crate::page_map::get(q), page);
+                assert_eq!((*page).purge_expire, 0);
+                alloc::free(q);
+
+                assert!(!crate::page::try_purge_empty(page, false));
+                (*page).purge_expire = 1; // pretend the deadline passed
+                assert!(crate::page::try_purge_empty(page, false));
+            }
+            assert!((*page).is_purged());
+            assert_eq!((*page).purge_expire, 0);
+
+            // A purged page revives on the next allocation.
+            let r = crate::heap_malloc(h, 64);
+            assert!(!r.is_null());
+            core::ptr::write_bytes(r, 0x5A, 64);
+            if crate::page_map::get(r) == page {
+                assert!(!(*page).is_purged());
+            }
+            alloc::free(r);
+
+            // purge_delay < 0 disables even forced purges.
+            crate::options::set(DELAY, -1);
+            let s = crate::heap_malloc(h, 64);
+            let sp = crate::page_map::get(s);
+            alloc::free(s);
+            if (*sp).used == 0 {
+                assert!(!crate::page::try_purge_empty(sp, true));
+                assert!(!(*sp).is_purged());
+            }
+            crate::theap_set_default(prev);
+            crate::heap_destroy(h);
+        }
+    }
+
+    #[test]
+    fn local_free_fast_path_skips_thread_free() {
+        unsafe {
+            let h = crate::heap_new();
+            let prev = crate::theap_set_default(crate::heap_theap(h));
+            let p = crate::heap_malloc(h, 48);
+            assert!(!p.is_null());
+            let page = crate::page_map::get(p);
+            alloc::free(p);
+            assert!((*page)
+                .thread_free
+                .load(core::sync::atomic::Ordering::Relaxed)
+                .is_null());
+            // Owner free went to local_free; the next alloc pops it directly.
+            let q = crate::heap_malloc(h, 48);
+            assert_eq!(q, p);
+            assert_eq!(crate::page_map::get(q), page);
+            alloc::free(q);
+            crate::theap_set_default(prev);
+            crate::heap_destroy(h);
+        }
+    }
 }
