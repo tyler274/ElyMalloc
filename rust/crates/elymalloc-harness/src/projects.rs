@@ -15,8 +15,8 @@ use std::time::Duration;
 use anyhow::{bail, Context, Result};
 use regex::Regex;
 
-use crate::browsers::{find_bwrap, preload_bind_dests};
 use crate::compare::{outputs_match, Captured};
+use crate::nixpreload::{bwrap_args, find_bwrap, ld_preload_value, write_preload_file};
 use crate::normalize::normalize_text;
 use crate::process::{build_mimalloc_cdylibs, check_glibc_cdylib_preload, run_captured_os};
 use crate::{env_is_one, repo_root, rust_root, which};
@@ -88,51 +88,6 @@ fn cache_dir() -> PathBuf {
     rust_root().join("target/project-suites")
 }
 
-fn companion_so_names(file_name: &str) -> &'static [&'static str] {
-    if file_name.contains("secure") {
-        &["libmimalloc.so", "libmimalloc.so.3"]
-    } else {
-        &["libmimalloc-secure.so.3", "libmimalloc-secure.so"]
-    }
-}
-
-fn preload_sos(so: &Path) -> Result<Vec<PathBuf>> {
-    let abs = so
-        .canonicalize()
-        .with_context(|| format!("canonicalize {}", so.display()))?;
-    let mut out = vec![abs.clone()];
-    let Some(dir) = abs.parent() else {
-        return Ok(out);
-    };
-    let name = abs.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    for extra in companion_so_names(name) {
-        let p = dir.join(extra);
-        if !p.exists() {
-            continue;
-        }
-        let c = p.canonicalize().unwrap_or(p);
-        if !out.iter().any(|e| e == &c) {
-            out.push(c);
-        }
-    }
-    Ok(out)
-}
-
-fn write_preload_file(work: &Path, so: Option<&Path>) -> Result<PathBuf> {
-    let path = work.join("ld-nix.so.preload");
-    if let Some(so) = so {
-        let mut text = String::new();
-        for p in preload_sos(so)? {
-            text.push_str(&p.display().to_string());
-            text.push('\n');
-        }
-        fs::write(&path, text)?;
-    } else {
-        fs::write(&path, "")?;
-    }
-    Ok(path)
-}
-
 pub(crate) fn run_under_alloc(
     so: Option<&Path>,
     work: &Path,
@@ -184,38 +139,13 @@ pub(crate) fn run_under_alloc(
     }
     let remove = ["LD_PRELOAD", "WAYLAND_DISPLAY", "DISPLAY"];
     if let Some(bwrap) = find_bwrap() {
-        let dests = preload_bind_dests();
-        let mut argv: Vec<OsString> = vec![
-            "--bind".into(),
-            "/".into(),
-            "/".into(),
-            "--dev-bind".into(),
-            "/dev".into(),
-            "/dev".into(),
-            "--proc".into(),
-            "/proc".into(),
-            "--die-with-parent".into(),
-            "--chdir".into(),
-            cwd.as_os_str().to_os_string(),
-        ];
-        for d in dests {
-            argv.push("--ro-bind".into());
-            argv.push(preload_file.clone().into());
-            argv.push(d.into());
-        }
+        let mut argv = bwrap_args(&preload_file, Some(cwd));
         argv.push(program.as_os_str().to_os_string());
         argv.extend(args.iter().cloned());
         return run_captured_os(&bwrap, &argv, &env, timeout, Some(work), &remove);
     }
     if let Some(so) = so {
-        let mut joined = OsString::new();
-        for (i, p) in preload_sos(so)?.into_iter().enumerate() {
-            if i > 0 {
-                joined.push(":");
-            }
-            joined.push(p);
-        }
-        env.push((OsString::from("LD_PRELOAD"), joined));
+        env.push((OsString::from("LD_PRELOAD"), ld_preload_value(so)?));
     }
     run_captured_os(program, args, &env, timeout, Some(cwd), &remove)
 }

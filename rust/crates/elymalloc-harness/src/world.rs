@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 
-use crate::browsers::{find_bwrap, preload_bind_dests};
 use crate::compare::{outputs_match, Captured};
+use crate::nixpreload::{bwrap_args, find_bwrap, ld_preload_value, write_preload_file};
 use crate::process::{build_mimalloc_cdylibs, run_captured_os};
 use crate::rust_root;
 
@@ -550,22 +550,86 @@ echo mbuffer-ok
 export XDG_RUNTIME_DIR="$PWD/run"
 export XDG_CONFIG_HOME="$PWD/config"
 mkdir -p "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
-printf '%s\n' '#!/bin/sh' 'echo kwin-ok' > sess.sh
+printf '%s\n' '#!/bin/sh' 'test -n "$WAYLAND_DISPLAY" && echo session-ran > "$0.ok"' > sess.sh
 chmod +x sess.sh
 # Nested virtual framebuffer; do not touch the live session.
 kwin_wayland --virtual --width 800 --height 600 \
-  --socket "mi-world-$$" --no-lockscreen --lock \
-  --exit-with-session "$PWD/sess.sh" >/dev/null 2>&1
+  --socket "mi-world-$$" --no-lockscreen \
+  --exit-with-session "$PWD/sess.sh" >kwin.log 2>&1 || { tail -20 kwin.log >&2; exit 1; }
+grep -qx session-ran sess.sh.ok
 echo kwin-ok
 "#,
         ),
     },
     Probe {
-        name: "plasmashell:version",
+        name: "plasmashell:scripted-panel",
         bin: "plasmashell",
         pkgs: &["plasma-workspace", "kdePackages", "plasma6"],
-        timeout_secs: 15,
-        body: Body::Args(&["--version"]),
+        timeout_secs: 60,
+        body: Body::Script(
+            r#"set -euo pipefail
+# The work dir is too deep for sun_path (Wayland + D-Bus sockets), so the
+# runtime dir lives in a short temp dir.
+export XDG_RUNTIME_DIR=$(mktemp -d /tmp/mi-plasma.XXXXXX)
+trap 'rm -rf "$XDG_RUNTIME_DIR"' EXIT
+export XDG_CONFIG_HOME="$PWD/config"
+mkdir -p "$XDG_CONFIG_HOME"
+# Private session bus: plasmashell must not reach the live desktop.
+unset DBUS_SESSION_BUS_ADDRESS
+cat > bus.conf <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig><type>session</type><listen>unix:dir=$XDG_RUNTIME_DIR</listen>
+<auth>EXTERNAL</auth><policy context="default">
+<allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/>
+<allow own="*"/></policy></busconfig>
+EOF
+cat > sess.sh <<'EOF'
+#!/usr/bin/env bash
+set -u
+plasmashell --no-respawn >plasma.log 2>&1 &
+pid=$!
+up=0
+for _ in $(seq 1 150); do
+  if qdbus org.kde.plasmashell /PlasmaShell >/dev/null 2>&1; then up=1; break; fi
+  sleep 0.2
+done
+if [ "$up" = 1 ]; then
+  # Scripting API: load containments + QML applets, mutate and read config.
+  qdbus org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript '
+    var before = panels().length;
+    var p = new Panel;
+    p.location = "bottom";
+    p.height = 40;
+    p.addWidget("org.kde.plasma.kickoff");
+    p.addWidget("org.kde.plasma.digitalclock");
+    p.addWidget("org.kde.plasma.systemtray");
+    var ids = [];
+    var ws = p.widgets();
+    for (var i = 0; i < ws.length; i++) ids.push(ws[i].type);
+    ws[1].currentConfigGroup = ["Appearance"];
+    ws[1].writeConfig("showSeconds", "Always");
+    print("panels+" + (panels().length - before));
+    print(" type=" + p.type + " loc=" + p.location + " h=" + p.height);
+    print(" widgets=" + ids.sort().join(","));
+    print(" clock=" + ws[1].readConfig("showSeconds"));
+    print(" screens=" + screenCount);
+  ' > "$0.out" 2>&1 || echo "eval-failed" >> "$0.out"
+fi
+qdbus org.kde.plasmashell /MainApplication quit >/dev/null 2>&1 || kill "$pid" 2>/dev/null
+wait "$pid"; echo "exit=$?" >> "$0.out"
+EOF
+chmod +x sess.sh
+dbus-run-session --config-file="$PWD/bus.conf" -- \
+  kwin_wayland --virtual --width 800 --height 600 \
+  --socket "mi-plasma-$$" --no-lockscreen \
+  --exit-with-session "$PWD/sess.sh" >kwin.log 2>&1 || { tail -20 kwin.log >&2; exit 1; }
+cat sess.sh.out
+grep -q '^exit=0$' sess.sh.out
+grep -q 'widgets=org.kde.plasma.digitalclock,org.kde.plasma.kickoff,org.kde.plasma.systemtray' sess.sh.out
+echo plasma-ok
+"#,
+        ),
     },
     Probe {
         name: "kreadconfig6:roundtrip",
@@ -659,7 +723,29 @@ fn store_version_nums(store_name: &str, bin: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Multilib stores also hold i686 builds; ld.so ignores a 64-bit preload in them
+/// and prints "wrong ELF class" to stderr, which is not an allocator result.
+fn native_elf_class(path: &Path) -> bool {
+    use std::io::Read;
+    let mut hdr = [0u8; 5];
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    if f.read_exact(&mut hdr).is_err() || &hdr[..4] != b"\x7fELF" {
+        return true;
+    }
+    let want = if cfg!(target_pointer_width = "64") {
+        2
+    } else {
+        1
+    };
+    hdr[4] == want
+}
+
 fn store_bin_smokes(path: &Path, bin: &str) -> bool {
+    if !native_elf_class(path) {
+        return false;
+    }
     let args: &[&str] = match bin {
         "python3" => &["-c", "print(1)"],
         "node" => &["-e", "process.exit(0)"],
@@ -779,51 +865,6 @@ fn config_mentions(blob: &str, pkgs: &[&str]) -> bool {
     })
 }
 
-fn companion_so_names(file_name: &str) -> &'static [&'static str] {
-    if file_name.contains("secure") {
-        &["libmimalloc.so", "libmimalloc.so.3"]
-    } else {
-        &["libmimalloc-secure.so.3", "libmimalloc-secure.so"]
-    }
-}
-
-fn preload_sos(so: &Path) -> Result<Vec<PathBuf>> {
-    let abs = so
-        .canonicalize()
-        .with_context(|| format!("canonicalize {}", so.display()))?;
-    let mut out = vec![abs.clone()];
-    let Some(dir) = abs.parent() else {
-        return Ok(out);
-    };
-    let name = abs.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    for extra in companion_so_names(name) {
-        let p = dir.join(extra);
-        if !p.exists() {
-            continue;
-        }
-        let c = p.canonicalize().unwrap_or(p);
-        if !out.iter().any(|e| e == &c) {
-            out.push(c);
-        }
-    }
-    Ok(out)
-}
-
-fn write_preload_file(work: &Path, so: Option<&Path>) -> Result<PathBuf> {
-    let path = work.join("ld-nix.so.preload");
-    if let Some(so) = so {
-        let mut text = String::new();
-        for p in preload_sos(so)? {
-            text.push_str(&p.display().to_string());
-            text.push('\n');
-        }
-        fs::write(&path, text)?;
-    } else {
-        fs::write(&path, "")?;
-    }
-    Ok(path)
-}
-
 fn run_under_alloc(
     so: Option<&Path>,
     work: &Path,
@@ -864,37 +905,14 @@ fn run_under_alloc(
     let remove = ["LD_PRELOAD", "WAYLAND_DISPLAY", "DISPLAY"];
 
     if let Some(bwrap) = find_bwrap() {
-        let dests = preload_bind_dests();
-        let mut argv: Vec<OsString> = vec![
-            "--bind".into(),
-            "/".into(),
-            "/".into(),
-            "--dev-bind".into(),
-            "/dev".into(),
-            "/dev".into(),
-            "--proc".into(),
-            "/proc".into(),
-            "--die-with-parent".into(),
-        ];
-        for d in dests {
-            argv.push("--ro-bind".into());
-            argv.push(preload_file.clone().into());
-            argv.push(d.into());
-        }
+        let mut argv = bwrap_args(&preload_file, None);
         argv.push(program.as_os_str().to_os_string());
         argv.extend(args.iter().cloned());
         return run_captured_os(&bwrap, &argv, &env, timeout, Some(work), &remove);
     }
 
     if let Some(so) = so {
-        let mut joined = OsString::new();
-        for (i, p) in preload_sos(so)?.into_iter().enumerate() {
-            if i > 0 {
-                joined.push(":");
-            }
-            joined.push(p);
-        }
-        env.push((OsString::from("LD_PRELOAD"), joined));
+        env.push((OsString::from("LD_PRELOAD"), ld_preload_value(so)?));
     }
     run_captured_os(program, args, &env, timeout, Some(work), &remove)
 }
@@ -1047,7 +1065,13 @@ pub fn run() -> Result<()> {
                 fail_rewrite += 1;
             }
             Verdict::FailBoth => {
-                println!(" note: rewrite and C both mismatch libc ({})", probe.name);
+                println!(
+                    " note: rewrite and C both mismatch libc ({}) libc={} rewrite={} C={}",
+                    probe.name,
+                    summarize(&libc),
+                    summarize(&rust),
+                    c_cap.as_ref().map(summarize).unwrap_or_default()
+                );
                 fail_both += 1;
             }
         }
@@ -1072,6 +1096,23 @@ mod tests {
     use crate::compare::Captured;
 
     #[test]
+    fn foreign_elf_class_is_not_native() {
+        let d = std::env::temp_dir().join(format!("mi-elfclass-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let other = if cfg!(target_pointer_width = "64") {
+            1u8
+        } else {
+            2
+        };
+        let native = 3 - other;
+        fs::write(d.join("a"), [0x7f, b'E', b'L', b'F', other, 1]).unwrap();
+        fs::write(d.join("b"), [0x7f, b'E', b'L', b'F', native, 1]).unwrap();
+        assert!(!native_elf_class(&d.join("a")));
+        assert!(native_elf_class(&d.join("b")));
+        fs::remove_dir_all(&d).ok();
+    }
+
+    #[test]
     fn probes_have_unique_names() {
         let mut names: Vec<_> = PROBES.iter().map(|p| p.name).collect();
         names.sort();
@@ -1089,12 +1130,6 @@ mod tests {
             "/nix/store/abc-ripgrep-14.0/bin/rg"
         )));
         assert!(is_hidden_bin(Path::new("/run/wrappers/bin/kwin_wayland")));
-    }
-
-    #[test]
-    fn companion_secure_soname_is_paired() {
-        assert!(companion_so_names("libmimalloc.so").contains(&"libmimalloc-secure.so.3"));
-        assert!(companion_so_names("libmimalloc-secure.so").contains(&"libmimalloc.so"));
     }
 
     #[test]
@@ -1126,7 +1161,7 @@ mod tests {
             "nodejs:buffer-alloc",
             "mold:link",
             "kwin:virtual-session",
-            "plasmashell:version",
+            "plasmashell:scripted-panel",
             "kreadconfig6:roundtrip",
         ] {
             assert!(names.contains(&n), "missing {n}");
