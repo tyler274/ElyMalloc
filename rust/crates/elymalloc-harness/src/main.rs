@@ -50,6 +50,8 @@ enum Cmd {
     Vma,
     /// Firefox / Chromium / Electron vs C mimalloc (startup, child maps, page smoke)
     Browsers,
+    /// Boot the Firecracker guest (rust/firecracker.nix) and run suites inside
+    Firecracker(elymalloc_harness::firecracker::FcArgs),
     /// LLVM PGO: instrument, train, merge, rebuild with profile-use
     Pgo,
     /// Run PGO training workloads (caller sets LLVM_PROFILE_FILE)
@@ -82,6 +84,11 @@ fn main() {
             }
         }
         Cmd::Browsers => elymalloc_harness::browsers::run(),
+        Cmd::Firecracker(args) => match elymalloc_harness::firecracker::run(args) {
+            Ok(0) => Ok(()),
+            Ok(rc) => std::process::exit(rc),
+            Err(e) => Err(e),
+        },
         Cmd::Pgo => elymalloc_harness::pgo::pgo(),
         Cmd::PgoTrain(args) => elymalloc_harness::pgo::train(args),
     };
