@@ -243,7 +243,11 @@ pub fn build_mimalloc_cdylibs() -> Result<(PathBuf, PathBuf)> {
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::copy(&built, &dest)?;
+    // Copy then rename: an in-place `fs::copy` truncates the inode that running
+    // preloaded processes (concurrent suites) have mapped, and they SIGSEGV.
+    let tmp = dest.with_extension(format!("so.tmp{}", std::process::id()));
+    std::fs::copy(&built, &tmp)?;
+    std::fs::rename(&tmp, &dest)?;
     let link = rust.join("target/release/libmimalloc-secure.so.3");
     let _ = std::fs::remove_file(&link);
     #[cfg(unix)]
