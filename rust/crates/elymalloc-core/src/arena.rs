@@ -363,6 +363,11 @@ pub unsafe fn visit_all(visitor: ArenaVisitFun, arg: *mut core::ffi::c_void) -> 
     true
 }
 
+#[allow(dead_code)]
+pub fn fork_lock() {
+    LOCK.lock_raw();
+}
+
 pub fn force_unlock() {
     unsafe {
         LOCK.force_unlock();

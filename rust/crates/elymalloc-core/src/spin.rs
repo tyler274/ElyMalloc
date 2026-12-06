@@ -22,9 +22,9 @@ impl SpinLock {
         }
     }
 
-    /// Spin until acquired. Must not allocate while held.
+    /// Spin until acquired without returning a guard (for `pthread_atfork` prepare).
     #[inline]
-    pub fn lock(&self) -> SpinGuard<'_> {
+    pub fn lock_raw(&self) {
         let mut spins = 0u32;
         while self
             .locked
@@ -38,6 +38,12 @@ impl SpinLock {
                 core::hint::spin_loop();
             }
         }
+    }
+
+    /// Spin until acquired. Must not allocate while held.
+    #[inline]
+    pub fn lock(&self) -> SpinGuard<'_> {
+        self.lock_raw();
         SpinGuard { lock: self }
     }
 

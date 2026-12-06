@@ -153,9 +153,21 @@ mod native {
     }
 
     #[allow(dead_code)]
+    pub fn fork_lock() {
+        KEY_LOCK.lock_raw();
+    }
+
+    #[allow(dead_code)]
+    pub unsafe fn fork_unlock_parent() {
+        KEY_LOCK.force_unlock();
+    }
+
+    #[allow(dead_code)]
     pub unsafe fn force_unlock() {
         KEY_LOCK.force_unlock();
         CREATE_OWNER.store(0, Ordering::Release);
+        IN_BOOTSTRAP.store(false, Ordering::Release);
+        BOOTSTRAP_TID.store(0, Ordering::Release);
     }
 
     pub unsafe fn thread_done() {
@@ -181,8 +193,12 @@ mod native {
 
     #[cfg(all(unix, not(kani)))]
     pub fn register_atfork() {
-        unsafe extern "C" fn atfork_prepare() {}
-        unsafe extern "C" fn atfork_parent() {}
+        unsafe extern "C" fn atfork_prepare() {
+            crate::fork_prepare();
+        }
+        unsafe extern "C" fn atfork_parent() {
+            crate::fork_parent();
+        }
         unsafe extern "C" fn atfork_child() {
             crate::fork_child();
         }

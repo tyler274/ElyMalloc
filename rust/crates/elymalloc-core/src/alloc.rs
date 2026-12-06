@@ -17,7 +17,7 @@ use crate::page_map;
 use crate::ptrx;
 use crate::quarantine;
 use crate::tls;
-use crate::{align_up, PTR_SIZE};
+use crate::PTR_SIZE;
 use core::ffi::c_char;
 use core::ptr::{self, addr_of_mut};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -342,9 +342,11 @@ pub unsafe fn memalign(align: usize, size: usize) -> *mut u8 {
     malloc_aligned(size, align)
 }
 
-/// C11 `aligned_alloc`: `size` must be a multiple of `align`.
+/// C17 (DR 460) `aligned_alloc`: `align` must be a non-zero power of two;
+/// `size` need not be a multiple of `align` (matches glibc, musl, C mimalloc,
+/// and GNU coreutils `dd bs=24`).
 pub unsafe fn aligned_alloc(align: usize, size: usize) -> *mut u8 {
-    if align == 0 || !align.is_power_of_two() || size % align != 0 {
+    if align == 0 || !align.is_power_of_two() {
         os::einval();
         return ptr::null_mut();
     }
@@ -358,7 +360,11 @@ pub unsafe fn valloc(size: usize) -> *mut u8 {
 
 pub unsafe fn pvalloc(size: usize) -> *mut u8 {
     let ps = os::page_size();
-    malloc_aligned(align_up(size, ps), ps)
+    let Some(rounded) = size.checked_add(ps - 1) else {
+        os::enomem();
+        return ptr::null_mut();
+    };
+    malloc_aligned(rounded & !(ps - 1), ps)
 }
 
 /// `reallocarray`: `ENOMEM` if `count * size` overflows.

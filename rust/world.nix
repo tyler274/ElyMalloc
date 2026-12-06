@@ -86,6 +86,7 @@ runCommand "mimalloc-world-preload" {
   hello
   ls ${so} >/dev/null
   grep -q mimalloc ${so} || true
+  printf '012345678901234567890123456789\n' | dd bs=24 count=1 status=none | grep -qx '012345678901234567890123'
 
   echo "==> git"
   git init -q
