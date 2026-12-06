@@ -140,7 +140,17 @@ pub fn run() -> Result<()> {
 
     println!("==> cargo test elymalloc-core --target wasm32-wasip1");
     if std::env::var_os("CARGO_TARGET_WASM32_WASIP1_RUNNER").is_none() {
-        std::env::set_var("CARGO_TARGET_WASM32_WASIP1_RUNNER", &wasmtime);
+        let include = crate::repo_root().join("include");
+        let runner = if include.is_dir() {
+            format!(
+                "{} --dir={}::/include --env INCLUDE=/include",
+                wasmtime.display(),
+                include.display()
+            )
+        } else {
+            wasmtime.display().to_string()
+        };
+        std::env::set_var("CARGO_TARGET_WASM32_WASIP1_RUNNER", runner);
     }
     let st = cargo_in_root()
         .args(["test", "-p", "elymalloc-core", "--target", "wasm32-wasip1"])

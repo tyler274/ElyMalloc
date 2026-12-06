@@ -13,7 +13,6 @@ fn main() {
                 "libmimalloc.so.3"
             };
             println!("cargo:rustc-cdylib-link-arg=-Wl,-soname,{soname}");
-            println!("cargo:rustc-link-arg=-Wl,-soname,{soname}");
             if env != "musl" {
                 println!("cargo:rustc-link-lib=pthread");
                 println!("cargo:rustc-link-lib=dl");

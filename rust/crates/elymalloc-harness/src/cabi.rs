@@ -352,6 +352,111 @@ fn soname_link(so: &Path) -> Result<PathBuf> {
     Ok(dir.to_path_buf())
 }
 
+/// True if any host NixOS preload file is present and non-empty.
+pub fn host_preload_active_in(paths: &[PathBuf]) -> bool {
+    paths.iter().any(|p| {
+        std::fs::read_to_string(p).is_ok_and(|text| {
+            text.lines()
+                .map(str::trim)
+                .any(|l| !l.is_empty() && !l.starts_with('#'))
+        })
+    })
+}
+
+/// Build `bwrap` argv that hides `/etc/ld-nix.so.preload` and passes `extra_env`
+/// to the child via `--setenv` so `bwrap` itself does not load `LD_PRELOAD`.
+pub fn bwrap_exec_args(
+    empty_preload: &Path,
+    program: &Path,
+    args: &[&str],
+    extra_env: &[(&str, OsString)],
+) -> Vec<OsString> {
+    let mut argv = crate::nixpreload::bwrap_args(empty_preload, None);
+    for (k, v) in extra_env {
+        argv.push("--setenv".into());
+        argv.push(OsString::from(*k));
+        argv.push(v.clone());
+    }
+    argv.push("--".into());
+    argv.push(program.as_os_str().to_os_string());
+    for a in args {
+        argv.push(OsString::from(*a));
+    }
+    argv
+}
+
+/// Executes compiled C/C++ probes, isolating host `/etc/ld-nix.so.preload` via
+/// bubblewrap when active so `LD_LIBRARY_PATH` / `LD_PRELOAD` tests never bind
+/// a stale host system allocator.
+struct ProbeRunner {
+    bwrap: Option<(PathBuf, PathBuf)>,
+}
+
+impl ProbeRunner {
+    fn detect(out: &Path) -> Result<Self> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = out;
+            return Ok(Self { bwrap: None });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let dests = crate::nixpreload::preload_bind_dests();
+            if !host_preload_active_in(&dests) {
+                return Ok(Self { bwrap: None });
+            }
+            let empty = crate::nixpreload::write_preload_file(out, None)?;
+            let bwrap = crate::nixpreload::find_bwrap().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "c-abi: host /etc/ld-nix.so.preload is non-empty and bubblewrap is unavailable; \
+                     install bubblewrap or set BWRAP so probes are not contaminated by the host allocator"
+                )
+            })?;
+            let probe_bin = which::which("true").unwrap_or_else(|_| PathBuf::from("/bin/true"));
+            let probe_args = bwrap_exec_args(&empty, &probe_bin, &[], &[]);
+            let st = Command::new(&bwrap)
+                .args(&probe_args)
+                .status()
+                .with_context(|| format!("c-abi: spawn bwrap {}", bwrap.display()))?;
+            if !st.success() {
+                bail!(
+                    "c-abi: host /etc/ld-nix.so.preload is non-empty and bwrap probe failed ({}); \
+                     cannot isolate probes from host allocator",
+                    crate::process::status_code(st)
+                );
+            }
+            println!(
+                "  isolating host /etc/ld-nix.so.preload via {}",
+                bwrap.display()
+            );
+            Ok(Self {
+                bwrap: Some((bwrap, empty)),
+            })
+        }
+    }
+
+    fn run_ok(
+        &self,
+        program: &Path,
+        args: &[&str],
+        extra_env: &[(&str, OsString)],
+    ) -> Result<()> {
+        let Some((bwrap, empty)) = &self.bwrap else {
+            return run_ok(program, args, extra_env);
+        };
+        let argv = bwrap_exec_args(empty, program, args, extra_env);
+        let st = Command::new(bwrap).args(&argv).status()?;
+        if !st.success() {
+            bail!(
+                "{:?} failed with {}",
+                program,
+                crate::process::status_code(st)
+            );
+        }
+        Ok(())
+    }
+}
+
 /// C ABI / LD_PRELOAD checks. Env: `SO`, `INCLUDE`, `C_TESTS`, `UPSTREAM_TESTS`, optional `DEBUG_SO`, `OUT`.
 pub fn run() -> Result<()> {
     let rust = rust_root();
@@ -422,6 +527,7 @@ pub fn run() -> Result<()> {
     }
 
     let cc = cc();
+    let runner = ProbeRunner::detect(&out)?;
     let inc = include.to_string_lossy().into_owned();
     let inc_arg = format!("-I{inc}");
     let so_s = so.to_string_lossy().into_owned();
@@ -435,7 +541,7 @@ pub fn run() -> Result<()> {
         &[&c_tests.join("smoke.c")],
         &smoke,
     )?;
-    run_ok(&smoke, &[] as &[&str], &preload)?;
+    runner.run_ok(&smoke, &[] as &[&str], &preload)?;
 
     let stress = out.join("mi-stress");
     compile(
@@ -444,7 +550,7 @@ pub fn run() -> Result<()> {
         &[&upstream.join("test-stress.c")],
         &stress,
     )?;
-    run_ok(&stress, &["4", "10", "3"], &preload)?;
+    runner.run_ok(&stress, &["4", "10", "3"], &preload)?;
 
     // Same probes as the linked `chaos` / `cxx` runs, but only via
     // LD_PRELOAD: a DSO that links yet does not interpose fails here.
@@ -461,7 +567,7 @@ pub fn run() -> Result<()> {
             &[&c_tests.join("chaos.c"), Path::new("-ldl")],
             &chaos_pre,
         )?;
-        run_ok(&chaos_pre, &[] as &[&str], &interpose)?;
+        runner.run_ok(&chaos_pre, &[] as &[&str], &interpose)?;
     }
 
     if profile == AbiProfile::Libc {
@@ -477,7 +583,7 @@ pub fn run() -> Result<()> {
             &[&c_tests.join("aliases.c"), Path::new("-ldl")],
             &aliases,
         )?;
-        run_ok(&aliases, &[] as &[&str], &interpose)?;
+        runner.run_ok(&aliases, &[] as &[&str], &interpose)?;
     }
 
     let api = out.join("mi-api");
@@ -487,7 +593,7 @@ pub fn run() -> Result<()> {
         &[&upstream.join("test-api.c"), Path::new(&so_s)],
         &api,
     )?;
-    run_ok(&api, &[] as &[&str], &libpath)?;
+    runner.run_ok(&api, &[] as &[&str], &libpath)?;
 
     if !env_is_one("SKIP_RUST_ONLY") {
         let theap = out.join("mi-theap");
@@ -497,7 +603,7 @@ pub fn run() -> Result<()> {
             &[&c_tests.join("theap.c"), Path::new(&so_s)],
             &theap,
         )?;
-        run_ok(&theap, &[] as &[&str], &libpath)?;
+        runner.run_ok(&theap, &[] as &[&str], &libpath)?;
     }
 
     let fill = out.join("mi-api-fill");
@@ -507,7 +613,7 @@ pub fn run() -> Result<()> {
         &[&upstream.join("test-api-fill.c"), Path::new(&so_s)],
         &fill,
     )?;
-    run_ok(&fill, &[] as &[&str], &libpath)?;
+    runner.run_ok(&fill, &[] as &[&str], &libpath)?;
 
     if let Ok(debug) = std::env::var("DEBUG_SO") {
         let debug = PathBuf::from(debug);
@@ -522,7 +628,7 @@ pub fn run() -> Result<()> {
                 &[&upstream.join("test-api-fill.c"), &debug],
                 &fill_dbg,
             )?;
-            run_ok(&fill_dbg, &[] as &[&str], &[(k, dpath)])?;
+            runner.run_ok(&fill_dbg, &[] as &[&str], &[(k, dpath)])?;
         }
     }
 
@@ -533,7 +639,7 @@ pub fn run() -> Result<()> {
         &[&upstream.join("test-stress-heaps.c"), Path::new(&so_s)],
         &heaps,
     )?;
-    run_ok(&heaps, &["4", "10", "3"], &libpath)?;
+    runner.run_ok(&heaps, &["4", "10", "3"], &libpath)?;
 
     let sub = out.join("mi-stress-subprocs");
     compile(
@@ -542,7 +648,7 @@ pub fn run() -> Result<()> {
         &[&upstream.join("test-stress-subprocs.c"), Path::new(&so_s)],
         &sub,
     )?;
-    run_ok(&sub, &["4", "10", "3"], &libpath)?;
+    runner.run_ok(&sub, &["4", "10", "3"], &libpath)?;
 
     if !env_is_one("SKIP_CXX") {
         let cxxb = out.join("mi-cxx");
@@ -563,11 +669,11 @@ pub fn run() -> Result<()> {
             ],
             &cxxb,
         )?;
-        run_ok(&cxxb, &[] as &[&str], &libpath)?;
+        runner.run_ok(&cxxb, &[] as &[&str], &libpath)?;
         // Preloaded too: Itanium operators must bind to the DSO, not libstdc++.
         let mut env: Vec<(&str, OsString)> = libpath.to_vec();
         env.extend(interpose.iter().cloned());
-        run_ok(&cxxb, &[] as &[&str], &env)?;
+        runner.run_ok(&cxxb, &[] as &[&str], &env)?;
     }
 
     if !env_is_one("SKIP_RUST_ONLY") && !cfg!(windows) {
@@ -578,7 +684,7 @@ pub fn run() -> Result<()> {
             &[&c_tests.join("process.c"), Path::new(&so_s)],
             &proc,
         )?;
-        run_ok(&proc, &[] as &[&str], &libpath)?;
+        runner.run_ok(&proc, &[] as &[&str], &libpath)?;
         let sec = out.join("mi-secure");
         compile(
             &cc,
@@ -586,7 +692,7 @@ pub fn run() -> Result<()> {
             &[&c_tests.join("secure.c"), Path::new(&so_s)],
             &sec,
         )?;
-        run_ok(&sec, &[] as &[&str], &libpath)?;
+        runner.run_ok(&sec, &[] as &[&str], &libpath)?;
         let chaos = out.join("mi-chaos");
         compile(
             &cc,
@@ -594,7 +700,7 @@ pub fn run() -> Result<()> {
             &[&c_tests.join("chaos.c"), Path::new(&so_s)],
             &chaos,
         )?;
-        run_ok(&chaos, &[] as &[&str], &libpath)?;
+        runner.run_ok(&chaos, &[] as &[&str], &libpath)?;
         let profile = out.join("mi-profile");
         compile(
             &cc,
@@ -602,7 +708,7 @@ pub fn run() -> Result<()> {
             &[&c_tests.join("profile.c"), Path::new(&so_s)],
             &profile,
         )?;
-        run_ok(&profile, &[] as &[&str], &libpath)?;
+        runner.run_ok(&profile, &[] as &[&str], &libpath)?;
     }
 
     println!("c-abi checks passed");
@@ -845,5 +951,40 @@ mod tests {
         .is_ok());
         assert!(musl_cdylib_ok(" (NEEDED) Shared library: [libc.so.6]\n", "").is_err());
         assert!(musl_cdylib_ok("", " U __cxa_atexit@GLIBC_2.2.5\n").is_err());
+    }
+
+    #[test]
+    fn host_preload_detection_ignores_empty_and_comments() {
+        let dir = std::env::temp_dir().join(format!("cabi-preload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let empty = dir.join("empty");
+        let comment = dir.join("comment");
+        let active = dir.join("active");
+        std::fs::write(&empty, "\n  \n").unwrap();
+        std::fs::write(&comment, "# disabled\n").unwrap();
+        std::fs::write(&active, "/nix/store/x/lib/libmimalloc.so\n").unwrap();
+        assert!(!host_preload_active_in(&[dir.join("missing"), empty, comment]));
+        assert!(host_preload_active_in(&[active]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn bwrap_exec_args_setenv_before_separator() {
+        let argv = bwrap_exec_args(
+            Path::new("/tmp/empty"),
+            Path::new("/tmp/mi-cxx"),
+            &["arg1"],
+            &[("LD_PRELOAD", OsString::from("/tmp/libmimalloc.so"))],
+        );
+        let s: Vec<String> = argv
+            .iter()
+            .map(|x| x.to_string_lossy().into_owned())
+            .collect();
+        let sep = s.iter().position(|x| x == "--").unwrap();
+        let env_pos = s.iter().position(|x| x == "--setenv").unwrap();
+        assert!(env_pos < sep);
+        assert_eq!(&s[env_pos..env_pos + 3], ["--setenv", "LD_PRELOAD", "/tmp/libmimalloc.so"]);
+        assert_eq!(&s[sep + 1..], ["/tmp/mi-cxx", "arg1"]);
     }
 }

@@ -311,6 +311,9 @@ pub unsafe fn commit(p: *mut u8, size: usize) -> bool {
 }
 
 #[allow(dead_code)]
+pub fn fork_lock() {}
+
+#[allow(dead_code)]
 pub unsafe fn force_unlock() {}
 
 /// Process-wide TLS key. Same methods as the pthread / `TlsAlloc` backend.

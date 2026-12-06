@@ -161,6 +161,7 @@ fn apply_env_windows() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_env_bytes(bytes: &[u8]) -> Option<i64> {
     if bytes.is_empty() {
         return Some(1);

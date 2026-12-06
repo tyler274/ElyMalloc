@@ -220,6 +220,11 @@ unsafe fn take_overmap(p: *mut u8) -> Option<(*mut u8, usize)> {
 }
 
 #[allow(dead_code)]
+pub fn fork_lock() {
+    SEG_LOCK.lock_raw();
+}
+
+#[allow(dead_code)]
 pub unsafe fn force_unlock() {
     SEG_LOCK.force_unlock();
 }

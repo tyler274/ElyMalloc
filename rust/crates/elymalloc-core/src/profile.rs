@@ -62,6 +62,7 @@ static SAMPLES: SpinLock = SpinLock::new();
 static mut SAMPLE_HEAD: *mut SampleNode = ptr::null_mut();
 static mut SAMPLE_BUMP: *mut u8 = ptr::null_mut();
 static mut SAMPLE_END: *mut u8 = ptr::null_mut();
+static SAMPLE_COUNT: AtomicUsize = AtomicUsize::new(0);
 static SAMPLE_OWNER: AtomicU32 = AtomicU32::new(0);
 const SAMPLE_CHUNK: usize = 64 * 1024;
 
@@ -189,6 +190,7 @@ pub unsafe fn on_malloc(th: *mut ThreadHeap, p: *mut u8, req_size: usize) {
         (*node).ptr = p as usize;
         (*node).next = SAMPLE_HEAD;
         SAMPLE_HEAD = node;
+        SAMPLE_COUNT.fetch_add(1, Ordering::Release);
         let user = (*prof).sample_data_size.min(SAMPLE_DATA_MAX);
         (*node).data.user_data_size = user;
         &mut (*node).data
@@ -222,7 +224,7 @@ pub unsafe fn on_malloc(th: *mut ThreadHeap, p: *mut u8, req_size: usize) {
 
 /// Before recycling a user pointer: maybe fire `on_free`.
 pub unsafe fn on_free(p: *mut u8) {
-    if p.is_null() {
+    if p.is_null() || SAMPLE_COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
     let me = crate::os::thread_id();
@@ -241,6 +243,7 @@ pub unsafe fn on_free(p: *mut u8) {
             } else {
                 (*prev).next = next;
             }
+            SAMPLE_COUNT.fetch_sub(1, Ordering::Release);
             let data = &mut (*cur).data as *mut ProfilerSampleData;
             drop(_g);
             SAMPLE_OWNER.store(me, Ordering::Release);
@@ -261,6 +264,22 @@ pub unsafe fn on_free(p: *mut u8) {
         prev = cur;
         cur = next;
     }
+}
+
+#[cfg(all(unix, not(kani)))]
+pub(crate) fn fork_lock() {
+    SAMPLES.lock_raw();
+}
+
+#[cfg(all(unix, not(kani)))]
+pub(crate) unsafe fn fork_unlock_parent() {
+    SAMPLES.force_unlock();
+}
+
+#[cfg(all(unix, not(kani)))]
+pub(crate) unsafe fn fork_unlock_child() {
+    SAMPLE_OWNER.store(0, Ordering::Release);
+    SAMPLES.force_unlock();
 }
 
 unsafe fn heap_set_profiler(h: *mut Heap, profiler: *mut Profiler) -> bool {

@@ -186,16 +186,47 @@ pub fn init() {
     }
 }
 
-/// Child after `fork`: locks may have been held by threads that do not exist here.
+/// Quiesce global allocator locks before `fork` in strict top-down lock order.
+///
+/// # Safety
+/// Must run only from the `pthread_atfork` prepare handler.
+#[cfg(all(unix, not(kani)))]
+pub(crate) unsafe fn fork_prepare() {
+    INIT_LOCK.lock_raw();
+    bin::fork_lock();
+    tls::fork_lock();
+    heap::fork_lock_meta();
+    profile::fork_lock();
+    os::fork_lock();
+}
+
+/// Release global allocator locks in the parent after `fork` (reverse order).
+///
+/// # Safety
+/// Must run only from the `pthread_atfork` parent handler after [`fork_prepare`].
+#[cfg(all(unix, not(kani)))]
+pub(crate) unsafe fn fork_parent() {
+    os::force_unlock();
+    profile::fork_unlock_parent();
+    heap::force_unlock_meta();
+    tls::fork_unlock_parent();
+    bin::fork_unlock();
+    INIT_LOCK.force_unlock();
+}
+
+/// Child after `fork`: release all global locks and reset per-heap / owner state.
 ///
 /// # Safety
 /// Must run only from the `pthread_atfork` child handler, before other threads exist.
 #[cfg(all(unix, not(kani)))]
 pub(crate) unsafe fn fork_child() {
-    INIT_LOCK.force_unlock();
-    tls::force_unlock();
-    heap::force_unlock_all();
     os::force_unlock();
+    profile::fork_unlock_child();
+    heap::force_unlock_all();
+    tls::force_unlock();
+    bin::fork_unlock();
+    tls::INIT_OWNER.store(0, Ordering::Release);
+    INIT_LOCK.force_unlock();
 }
 
 pub use alloc::{
@@ -240,6 +271,7 @@ mod tests {
     use super::MAX_ALIGN_SIZE;
     use std::vec::Vec;
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn qemu_user() -> bool {
         std::env::var("MIMALLOC_QEMU").ok().as_deref() == Some("1")
     }
@@ -391,6 +423,35 @@ mod tests {
             assert!(!t.is_null());
             assert_eq!(t as usize % 16, 0);
             alloc::free(t);
+        }
+    }
+
+    #[test]
+    fn aligned_alloc_c17_non_multiple() {
+        unsafe {
+            // C17 / DR 460 (glibc, musl, C mimalloc, GNU coreutils 9.12 `dd bs=24`):
+            // size need not be a multiple of alignment.
+            for (align, size) in [
+                (4096usize, 24usize),
+                (64, 1),
+                (256, 33),
+                (4096, 0),
+                (65536, 24),
+            ] {
+                let p = alloc::aligned_alloc(align, size);
+                assert!(!p.is_null(), "aligned_alloc({align}, {size}) returned null");
+                assert_eq!(p as usize % align, 0);
+                if size > 0 {
+                    core::ptr::write_bytes(p, 0xA5, size);
+                }
+                alloc::free(p);
+            }
+            // Non-power-of-two or zero alignment still fails with EINVAL.
+            assert!(alloc::aligned_alloc(0, 64).is_null());
+            assert!(alloc::aligned_alloc(24, 24).is_null());
+            assert!(alloc::aligned_alloc(3, 9).is_null());
+            // pvalloc overflow must not wrap to 0.
+            assert!(alloc::pvalloc(usize::MAX).is_null());
         }
     }
 
@@ -1644,7 +1705,14 @@ mod tests {
         unsafe {
             let h = crate::heap_new();
             let prev = crate::theap_set_default(crate::heap_theap(h));
-            let p = crate::heap_malloc(h, 64);
+            // On 64 KiB OS-page targets (wasm32, 64K arm64), a small page's
+            // payload is < one OS page (`min_purge_size()`), so use a medium page.
+            let req = if crate::os::page_size() >= crate::SLICE_SIZE {
+                16384
+            } else {
+                64
+            };
+            let p = crate::heap_malloc(h, req);
             assert!(!p.is_null());
             let page = crate::page_map::get(p);
             assert!(!page.is_null());
@@ -1670,7 +1738,7 @@ mod tests {
                 assert!(!(*page).is_purged());
 
                 // Reuse cancels the pending purge.
-                let q = crate::heap_malloc(h, 64);
+                let q = crate::heap_malloc(h, req);
                 assert_eq!(crate::page_map::get(q), page);
                 assert_eq!((*page).purge_expire, 0);
                 alloc::free(q);
@@ -1683,9 +1751,9 @@ mod tests {
             assert_eq!((*page).purge_expire, 0);
 
             // A purged page revives on the next allocation.
-            let r = crate::heap_malloc(h, 64);
+            let r = crate::heap_malloc(h, req);
             assert!(!r.is_null());
-            core::ptr::write_bytes(r, 0x5A, 64);
+            core::ptr::write_bytes(r, 0x5A, req);
             if crate::page_map::get(r) == page {
                 assert!(!(*page).is_purged());
             }
@@ -1693,7 +1761,7 @@ mod tests {
 
             // purge_delay < 0 disables even forced purges.
             crate::options::set(DELAY, -1);
-            let s = crate::heap_malloc(h, 64);
+            let s = crate::heap_malloc(h, req);
             let sp = crate::page_map::get(s);
             alloc::free(s);
             if (*sp).used == 0 {

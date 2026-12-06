@@ -149,7 +149,23 @@ int main(void) {
       if (an != 0 && q == NULL) die("aligned_alloc");
       if (q != NULL) check_block(q, an, a, "aligned_alloc");
       p_free(q);
+
+      /* C17 / DR 460 (glibc, musl, C mimalloc, GNU coreutils `dd bs=24`):
+         size need not be a multiple of alignment. */
+      q = p_aligned_alloc(a, n);
+      if (n != 0 && q == NULL) die("aligned_alloc (non-multiple)");
+      if (q != NULL) check_block(q, n, a, "aligned_alloc (non-multiple)");
+      p_free(q);
     }
+  }
+
+  /* aligned_alloc: invalid alignment (0 or non-power-of-two) returns NULL. */
+  {
+    if (p_aligned_alloc(0, 64) != NULL) die("aligned_alloc(0, 64)");
+    if (p_aligned_alloc(24, 24) != NULL) die("aligned_alloc(24, 24)");
+    void* dd_buf = p_aligned_alloc(page, 24);
+    check_block(dd_buf, 24, page, "aligned_alloc(page, 24)");
+    p_free(dd_buf);
   }
 
   /* posix_memalign: EINVAL for a non power of two, *p untouched. */

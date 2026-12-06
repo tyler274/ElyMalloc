@@ -104,6 +104,16 @@ pub fn init_bin_sizes() {
     BINS.ready.store(true, Ordering::Release);
 }
 
+#[cfg(all(unix, not(kani)))]
+pub(crate) fn fork_lock() {
+    BINS.lock.lock_raw();
+}
+
+#[cfg(all(unix, not(kani)))]
+pub(crate) unsafe fn fork_unlock() {
+    BINS.lock.force_unlock();
+}
+
 /// Block size of `bin` (not including a further huge rounding).
 #[inline]
 pub fn bin_size(bin: usize) -> usize {

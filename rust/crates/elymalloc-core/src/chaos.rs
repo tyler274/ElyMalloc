@@ -13,6 +13,7 @@ use crate::{align_up, alloc, bin, BIN_HUGE, MAX_ALIGN_SIZE, PADDING_SIZE};
 use std::collections::BTreeMap;
 use std::vec::Vec;
 
+#[cfg(not(target_arch = "wasm32"))]
 fn qemu_user() -> bool {
     std::env::var("MIMALLOC_QEMU").ok().as_deref() == Some("1")
 }
@@ -708,5 +709,117 @@ fn chaos_fork() {
             check(p, n, tag, "parent");
             alloc::free(p);
         }
+    }
+}
+
+/// Multi-threaded `fork()`: worker threads hammer `SEG_LOCK` / `META_LOCK` /
+/// `Heap.lock` / `malloc` / `free` concurrently while the main thread forks.
+/// Verifies `atfork_prepare` / `atfork_parent` / `atfork_child` neither
+/// deadlock nor leave torn metadata in the child.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[test]
+fn chaos_multithreaded_fork() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+
+    if qemu_user() {
+        return;
+    }
+    crate::init();
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut workers = Vec::new();
+    for tid in 0..4u64 {
+        let stop = Arc::clone(&stop);
+        workers.push(thread::spawn(move || {
+            let mut rng = Rng(chaos_seed() ^ (0x5000 + tid));
+            let mut it = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                unsafe {
+                    let n = rng.usize(16, 4096);
+                    let p = alloc::malloc(n);
+                    if !p.is_null() {
+                        *p = tid as u8;
+                        let q = alloc::realloc(p, n + 128);
+                        if !q.is_null() {
+                            alloc::free(q);
+                        } else {
+                            alloc::free(p);
+                        }
+                    }
+                    if it % 16 == 0 {
+                        let h = crate::heap_new();
+                        if !h.is_null() {
+                            let hp = crate::heap_malloc(h, 256);
+                            if !hp.is_null() {
+                                alloc::free(hp);
+                            }
+                            crate::heap_destroy(h);
+                        }
+                    }
+                }
+                it = it.wrapping_add(1);
+            }
+        }));
+    }
+
+    unsafe {
+        let mut rng = Rng(chaos_seed() ^ 0xF1);
+        for i in 0..16u32 {
+            let n = rng.usize(32, 512);
+            let tag = u64::from(i) ^ 0x2222;
+            let p = alloc::malloc(n);
+            assert!(!p.is_null());
+            paint(p, n, tag);
+            let pid = libc::fork();
+            assert!(pid >= 0, "fork");
+            if pid == 0 {
+                // Exercise malloc/realloc/free, segment allocation, and explicit heaps in child.
+                let mut ok = true;
+                for sz in [16usize, 256, 4096, 65536] {
+                    let q = alloc::malloc(sz);
+                    if q.is_null() {
+                        ok = false;
+                        break;
+                    }
+                    core::ptr::write_bytes(q, 0x5A, sz);
+                    let r = alloc::realloc(q, sz + 64);
+                    if r.is_null() {
+                        alloc::free(q);
+                        ok = false;
+                        break;
+                    }
+                    alloc::free(r);
+                }
+                let h = crate::heap_new();
+                if h.is_null() {
+                    ok = false;
+                } else {
+                    let hp = crate::heap_malloc(h, 128);
+                    if hp.is_null() {
+                        ok = false;
+                    } else {
+                        alloc::free(hp);
+                    }
+                    crate::heap_destroy(h);
+                }
+                check(p, n, tag, "mt-child");
+                alloc::free(p);
+                libc::_exit(if ok { 0 } else { 2 });
+            }
+            let mut st = 0;
+            libc::waitpid(pid, &mut st, 0);
+            assert!(
+                libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0,
+                "mt-fork child {st}"
+            );
+            check(p, n, tag, "mt-parent");
+            alloc::free(p);
+        }
+    }
+
+    stop.store(true, Ordering::Release);
+    for w in workers {
+        w.join().expect("mt-fork worker");
     }
 }

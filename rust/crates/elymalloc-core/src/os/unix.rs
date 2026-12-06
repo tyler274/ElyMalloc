@@ -179,6 +179,10 @@ pub(super) unsafe fn mmap_aligned_fresh(
     aligned as *mut u8
 }
 
+pub fn fork_lock() {
+    SEG_LOCK.lock_raw();
+}
+
 pub unsafe fn force_unlock() {
     SEG_LOCK.force_unlock();
 }

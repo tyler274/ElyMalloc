@@ -255,9 +255,18 @@ pub fn foreign_mimalloc(mapped: &[String], allowed: &[PathBuf]) -> Vec<String> {
 
 /// Per-process view of the tree while the smoke runs; the last maps seen per
 /// pid are kept so a crash can be reported after the process is gone.
+/// True when `pid` is the host `bwrap` supervisor (or its pre-execve child)
+/// rather than the sandboxed browser process. `bwrap` itself starts under the
+/// host's `/etc/ld-nix.so.preload`, so sampling its `/proc/<pid>/maps` would
+/// falsely flag the host allocator as a foreign mapping inside the browser.
+pub fn is_bwrap_wrapper(via_bwrap: bool, pid: u32, root: u32, comm: &str) -> bool {
+    via_bwrap && (pid == root || comm == "bwrap")
+}
+
 #[derive(Default)]
 struct TreeSampler {
     allowed: Vec<PathBuf>,
+    via_bwrap: bool,
     children: usize,
     parent_mi: bool,
     child_mi: bool,
@@ -266,29 +275,32 @@ struct TreeSampler {
 }
 
 impl TreeSampler {
-    fn new(so: Option<&Path>) -> Self {
+    fn new(so: Option<&Path>, via_bwrap: bool) -> Self {
         let allowed = so
             .and_then(|s| nixpreload::preload_sos(s).ok())
             .unwrap_or_default();
         TreeSampler {
             allowed,
+            via_bwrap,
             ..Default::default()
         }
     }
 
     fn sample(&mut self, root: u32) {
         let pids = descendants_of(root);
-        self.children = self
-            .children
-            .max(pids.iter().filter(|p| **p != root).count());
         let mut mi = 0usize;
+        let mut app_procs = 0usize;
         for pid in pids {
-            let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else {
-                continue;
-            };
             let comm = fs::read_to_string(format!("/proc/{pid}/comm"))
                 .map(|s| s.trim().to_string())
                 .unwrap_or_default();
+            if is_bwrap_wrapper(self.via_bwrap, pid, root, &comm) {
+                continue;
+            }
+            app_procs += 1;
+            let Ok(maps) = fs::read_to_string(format!("/proc/{pid}/maps")) else {
+                continue;
+            };
             let mapped = mimalloc_maps(&maps);
             if !mapped.is_empty() {
                 mi += 1;
@@ -300,6 +312,7 @@ impl TreeSampler {
             }
             self.last.insert(pid, (comm, mapped));
         }
+        self.children = self.children.max(app_procs.saturating_sub(1));
         if !self.allowed.is_empty() {
             self.parent_mi |= mi >= 1;
             self.child_mi |= mi >= 2;
@@ -614,7 +627,7 @@ fn run_smoke(app: &App, so: Option<&Path>, alloc: &str, work: &Path) -> Result<S
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs().saturating_sub(1))
         .unwrap_or(0);
-    let mut tree = TreeSampler::new(so);
+    let mut tree = TreeSampler::new(so, spec.via_bwrap);
     let mut timed_out = false;
     let status = loop {
         tree.sample(root);
@@ -1189,5 +1202,15 @@ Fri 2026-11-27 14:31:09 MST  22222  1000  100 SIGABRT missing  /nix/store/x-fire
 ";
         assert_eq!(coredump_pids(list), vec![12345, 22222]);
         assert!(coredump_pids("No coredumps found.").is_empty());
+    }
+
+    #[test]
+    fn bwrap_wrapper_skipped_in_foreign_check() {
+        assert!(is_bwrap_wrapper(true, 100, 100, "bwrap"));
+        assert!(is_bwrap_wrapper(true, 100, 100, "other"));
+        assert!(is_bwrap_wrapper(true, 101, 100, "bwrap"));
+        assert!(!is_bwrap_wrapper(true, 101, 100, "firefox"));
+        assert!(!is_bwrap_wrapper(false, 100, 100, "firefox"));
+        assert!(!is_bwrap_wrapper(false, 100, 100, "bwrap"));
     }
 }

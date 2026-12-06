@@ -9,7 +9,9 @@ use crate::heap::{self, Heap};
 use crate::os;
 use crate::spin::SpinLock;
 use crate::stats::{self, AllocStats, Stats};
-use core::ptr::{self, NonNull};
+#[cfg(not(target_arch = "wasm32"))]
+use core::ptr::NonNull;
+use core::ptr;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 pub const SUBPROC_MAGIC: u32 = 0x4D495350; // 'MISP'
@@ -239,6 +241,11 @@ pub unsafe fn stats_get(id: SubprocId, out: *mut Stats, exclusive: bool) -> bool
         heap::visit_all_heaps(s, add_heap_stats, out as *mut core::ffi::c_void);
     }
     true
+}
+
+#[allow(dead_code)]
+pub fn fork_lock() {
+    LOCK.lock_raw();
 }
 
 pub fn force_unlock() {

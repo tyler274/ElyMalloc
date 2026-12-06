@@ -69,14 +69,19 @@
         # First-class package for `environment.memoryAllocator.provider =
         # "elymalloc"`. Does **not** replace `pkgs.mimalloc` (C mimalloc).
         elymalloc = final.callPackage ./rust/package.nix { };
-        # Rebuild mold with ElyMalloc statically linked (nixpkgs mold
-        # otherwise DT_NEEDs C libmimalloc-secure).
-        mold-unwrapped = final.callPackage ./rust/mold.nix {
-          inherit (prev) mold-unwrapped;
-          mimalloc = final.elymalloc.overrideAttrs (_: {
-            doCheck = false;
-          });
-        };
+        # Rebuild mold with ElyMalloc statically linked (nixpkgs mold 2.x
+        # otherwise DT_NEEDs C libmimalloc-secure). Newer nixpkgs mold 3.x is
+        # pure Rust and no longer takes a `mimalloc` argument; leave it as-is.
+        mold-unwrapped =
+          if (prev.mold-unwrapped.override.__functionArgs or { }) ? mimalloc then
+            final.callPackage ./rust/mold.nix {
+              inherit (prev) mold-unwrapped;
+              mimalloc = final.elymalloc.overrideAttrs (_: {
+                doCheck = false;
+              });
+            }
+          else
+            prev.mold-unwrapped;
       };
 
       # Migration hatch: `pkgs.mimalloc` becomes ElyMalloc so existing
@@ -237,6 +242,7 @@
               pkgs.wild
               pkgs.git
               pkgs.cmake
+              pkgs.bubblewrap
               pkgs.python3
               pkgs.wasmtime
               pkgs.gdb
