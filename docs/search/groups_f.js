@@ -1,4 +1,4 @@
 var searchData=
 [
-  ['zero_20initialized_20re_20allocation_0',['Zero initialized re-allocation',['../group__zeroinit.html',1,'']]]
+  ['variables_0',['Runtime Options and Environment Variables',['../group__options.html',1,'']]]
 ];

@@ -185,6 +185,11 @@ pub unsafe extern "C" fn mi_usable_size(p: *const c_void) -> usize {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mi_allocated_size(p: *const c_void) -> usize {
+    mi::allocated_size(p as *const u8)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mi_good_size(size: usize) -> usize {
     mi::good_size(size)
 }
@@ -195,12 +200,37 @@ pub unsafe extern "C" fn mi_free_size(p: *mut c_void, size: usize) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mi_free_sized(p: *mut c_void, size: usize) {
+    mi::free_size(pu8(p), size);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_free_sized_aligned(p: *mut c_void, size: usize, alignment: usize) {
+    mi::free_size_aligned(pu8(p), size, alignment);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_free_aligned_sized(p: *mut c_void, alignment: usize, size: usize) {
+    mi::free_size_aligned(pu8(p), size, alignment);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mi_free_small(p: *mut c_void) {
     mi_free(p);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_free_small_nonnull(p: *mut c_void) {
+    mi_free(p);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_free_small_local(p: *mut c_void) {
+    mi_free(p);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_free_small_local_nonnull(p: *mut c_void) {
     mi_free(p);
 }
 
@@ -236,24 +266,7 @@ pub unsafe extern "C" fn mi_realloc_aligned(
     newsize: usize,
     alignment: usize,
 ) -> *mut c_void {
-    if p.is_null() {
-        return mi_malloc_aligned(newsize, alignment);
-    }
-    if newsize == 0 {
-        mi_free(p);
-        return mi_malloc_aligned(0, alignment);
-    }
-    let old = mi::usable_size(p as *const u8);
-    if old >= newsize && (p as usize) % alignment == 0 {
-        return p;
-    }
-    let q = mi::malloc_aligned(newsize, alignment);
-    if q.is_null() {
-        return core::ptr::null_mut();
-    }
-    core::ptr::copy_nonoverlapping(p as *const u8, q, old.min(newsize));
-    mi::free(pu8(p));
-    pvoid(q)
+    pvoid(mi::realloc_aligned(pu8(p), newsize, alignment))
 }
 
 #[no_mangle]
@@ -292,6 +305,7 @@ pub unsafe extern "C" fn mi_process_done() {
 #[no_mangle]
 pub unsafe extern "C" fn mi_thread_init() {
     elymalloc_core::init();
+    elymalloc_core::thread_init();
 }
 
 #[no_mangle]
@@ -655,6 +669,92 @@ pub unsafe extern "C" fn mi_zalloc_aligned_at(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mi_rezalloc_sized(
+    p: *mut c_void,
+    oldsize: usize,
+    newsize: usize,
+) -> *mut c_void {
+    pvoid(mi::rezalloc_sized(pu8(p), oldsize, newsize))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_recalloc_sized(
+    p: *mut c_void,
+    oldcount: usize,
+    newcount: usize,
+    size: usize,
+) -> *mut c_void {
+    let Some(total) = newcount.checked_mul(size) else {
+        return core::ptr::null_mut();
+    };
+    let oldtotal = oldcount.saturating_mul(size);
+    mi_rezalloc_sized(p, oldtotal, total)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_rezalloc_aligned_sized(
+    p: *mut c_void,
+    oldsize: usize,
+    newsize: usize,
+    alignment: usize,
+) -> *mut c_void {
+    pvoid(mi::rezalloc_aligned_sized(
+        pu8(p),
+        oldsize,
+        newsize,
+        alignment,
+    ))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_rezalloc_aligned_at_sized(
+    p: *mut c_void,
+    oldsize: usize,
+    newsize: usize,
+    alignment: usize,
+    offset: usize,
+) -> *mut c_void {
+    pvoid(mi::rezalloc_aligned_at_sized(
+        pu8(p),
+        oldsize,
+        newsize,
+        alignment,
+        offset,
+    ))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_recalloc_aligned_sized(
+    p: *mut c_void,
+    oldcount: usize,
+    newcount: usize,
+    size: usize,
+    alignment: usize,
+) -> *mut c_void {
+    let Some(total) = newcount.checked_mul(size) else {
+        return core::ptr::null_mut();
+    };
+    let oldtotal = oldcount.saturating_mul(size);
+    mi_rezalloc_aligned_sized(p, oldtotal, total, alignment)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_recalloc_aligned_at_sized(
+    p: *mut c_void,
+    oldcount: usize,
+    newcount: usize,
+    size: usize,
+    alignment: usize,
+    offset: usize,
+) -> *mut c_void {
+    let Some(total) = newcount.checked_mul(size) else {
+        return core::ptr::null_mut();
+    };
+    let oldtotal = oldcount.saturating_mul(size);
+    mi_rezalloc_aligned_at_sized(p, oldtotal, total, alignment, offset)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mi_rezalloc(p: *mut c_void, newsize: usize) -> *mut c_void {
     pvoid(mi::rezalloc(pu8(p), newsize))
 }
@@ -719,15 +819,17 @@ pub unsafe extern "C" fn mi_umalloc(size: usize, block_size: *mut usize) -> *mut
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mi_uzalloc(size: usize, block_size: *mut usize) -> *mut c_void {
+    pvoid(mi::uzalloc(size, block_size))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mi_ucalloc(
     count: usize,
     size: usize,
     block_size: *mut usize,
 ) -> *mut c_void {
     let Some(total) = count.checked_mul(size) else {
-        if !block_size.is_null() {
-            *block_size = 0;
-        }
         return core::ptr::null_mut();
     };
     let p = mi::umalloc(total, block_size);
@@ -745,6 +847,17 @@ pub unsafe extern "C" fn mi_urealloc(
     post: *mut usize,
 ) -> *mut c_void {
     pvoid(mi::urealloc(pu8(p), newsize, pre, post))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_urealloc_aligned(
+    p: *mut c_void,
+    newsize: usize,
+    alignment: usize,
+    pre: *mut usize,
+    post: *mut usize,
+) -> *mut c_void {
+    pvoid(mi::urealloc_aligned(pu8(p), newsize, alignment, pre, post))
 }
 
 #[no_mangle]
@@ -771,6 +884,12 @@ pub unsafe extern "C" fn mi_heap_new() -> *mut elymalloc_core::Heap {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mi_heap_new_qsbr() -> *mut elymalloc_core::Heap {
+    elymalloc_core::report_error(elymalloc_core::ENOSYS);
+    core::ptr::null_mut()
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mi_heap_delete(heap: *mut elymalloc_core::Heap) {
     elymalloc_core::heap_delete(heap);
 }
@@ -778,6 +897,19 @@ pub unsafe extern "C" fn mi_heap_delete(heap: *mut elymalloc_core::Heap) {
 #[no_mangle]
 pub unsafe extern "C" fn mi_heap_destroy(heap: *mut elymalloc_core::Heap) {
     elymalloc_core::heap_destroy(heap);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_thread_heap_release(heap: *mut elymalloc_core::Heap) {
+    elymalloc_core::thread_heap_release(heap);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_heap_set_debug_fill_preserve(
+    heap: *mut elymalloc_core::Heap,
+    preserve: usize,
+) {
+    elymalloc_core::heap_set_debug_fill_preserve(heap, preserve);
 }
 
 #[no_mangle]
@@ -926,6 +1058,35 @@ pub unsafe extern "C" fn mi_heap_theap(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn mi_heap_get_theap(
+    heap: *mut elymalloc_core::Heap,
+) -> *mut elymalloc_core::Theap {
+    elymalloc_core::heap_theap(heap)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_get_heap(
+    theap: *const elymalloc_core::Theap,
+) -> *mut elymalloc_core::Heap {
+    elymalloc_core::theap_get_heap(theap)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_delete(theap: *mut elymalloc_core::Theap) {
+    elymalloc_core::theap_delete(theap);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_quiescent_abandon(theap: *mut elymalloc_core::Theap) {
+    elymalloc_core::theap_quiescent_abandon(theap);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_thread_id_of(p: *const c_void) -> usize {
+    elymalloc_core::thread_id_of(p as *const u8)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn mi_theap_get_default() -> *mut elymalloc_core::Theap {
     elymalloc_core::theap_get_default()
 }
@@ -1051,23 +1212,102 @@ pub unsafe extern "C" fn mi_theap_realloc(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mi_theap_rezalloc(
+pub unsafe extern "C" fn mi_theap_rezalloc_sized(
     theap: *mut elymalloc_core::Theap,
     p: *mut c_void,
+    oldsize: usize,
     newsize: usize,
 ) -> *mut c_void {
     if p.is_null() {
         return mi_theap_zalloc(theap, newsize);
     }
+    let usable = mi::usable_size(p as *const u8);
+    let old = oldsize.min(usable);
+    let q = elymalloc_core::theap_malloc(theap, newsize);
+    if q.is_null() {
+        return core::ptr::null_mut();
+    }
+    let copy_size = old.min(newsize);
+    if copy_size != 0 {
+        core::ptr::copy_nonoverlapping(p as *const u8, q, copy_size);
+    }
+    let new_usable = mi::usable_size(q as *const u8);
+    if new_usable > copy_size {
+        core::ptr::write_bytes(q.add(copy_size), 0, new_usable - copy_size);
+    }
+    mi::free(pu8(p));
+    pvoid(q)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_rezalloc(
+    theap: *mut elymalloc_core::Theap,
+    p: *mut c_void,
+    newsize: usize,
+) -> *mut c_void {
+    mi_theap_rezalloc_sized(theap, p, usize::MAX, newsize)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_realloc_aligned(
+    theap: *mut elymalloc_core::Theap,
+    p: *mut c_void,
+    newsize: usize,
+    alignment: usize,
+) -> *mut c_void {
+    if p.is_null() {
+        return mi_theap_malloc_aligned(theap, newsize, alignment);
+    }
     let old = mi::usable_size(p as *const u8);
-    if old >= newsize {
-        return p;
+    let q = elymalloc_core::theap_malloc_aligned(theap, newsize, alignment);
+    if q.is_null() {
+        return core::ptr::null_mut();
     }
-    let q = mi_theap_realloc(theap, p, newsize);
-    if !q.is_null() && newsize > old {
-        core::ptr::write_bytes((q as *mut u8).add(old), 0, newsize - old);
+    let copy_size = old.min(newsize);
+    if copy_size != 0 {
+        core::ptr::copy_nonoverlapping(p as *const u8, q, copy_size);
     }
-    q
+    mi::free(pu8(p));
+    pvoid(q)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_rezalloc_aligned_sized(
+    theap: *mut elymalloc_core::Theap,
+    p: *mut c_void,
+    oldsize: usize,
+    newsize: usize,
+    alignment: usize,
+) -> *mut c_void {
+    if p.is_null() {
+        return mi_theap_zalloc_aligned(theap, newsize, alignment);
+    }
+    let usable = mi::usable_size(p as *const u8);
+    let old = oldsize.min(usable);
+    let q = elymalloc_core::theap_malloc_aligned(theap, newsize, alignment);
+    if q.is_null() {
+        return core::ptr::null_mut();
+    }
+    let copy_size = old.min(newsize);
+    if copy_size != 0 {
+        core::ptr::copy_nonoverlapping(p as *const u8, q, copy_size);
+    }
+    let new_usable = mi::usable_size(q as *const u8);
+    if new_usable > copy_size {
+        core::ptr::write_bytes(q.add(copy_size), 0, new_usable - copy_size);
+    }
+    mi::free(pu8(p));
+    pvoid(q)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_theap_rezalloc_aligned(
+    theap: *mut elymalloc_core::Theap,
+    p: *mut c_void,
+    newsize: usize,
+    alignment: usize,
+) -> *mut c_void {
+    mi_theap_rezalloc_aligned_sized(theap, p, usize::MAX, newsize, alignment)
 }
 
 #[no_mangle]
@@ -1642,20 +1882,129 @@ pub unsafe extern "C" fn mi_heap_zalloc_aligned(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mi_heap_rezalloc(
+pub unsafe extern "C" fn mi_heap_rezalloc_sized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
+    oldsize: usize,
     newsize: usize,
 ) -> *mut c_void {
     if p.is_null() {
         return mi_heap_zalloc(heap, newsize);
     }
-    let old = mi::usable_size(p as *const u8);
-    let q = mi_heap_realloc(heap, p, newsize);
-    if !q.is_null() && newsize > old {
-        core::ptr::write_bytes((q as *mut u8).add(old), 0, newsize - old);
+    let usable = mi::usable_size(p as *const u8);
+    let old = oldsize.min(usable);
+    let q = elymalloc_core::heap_malloc(heap, newsize);
+    if q.is_null() {
+        return core::ptr::null_mut();
     }
-    q
+    let copy_size = old.min(newsize);
+    if copy_size != 0 {
+        core::ptr::copy_nonoverlapping(p as *const u8, q, copy_size);
+    }
+    let new_usable = mi::usable_size(q as *const u8);
+    if new_usable > copy_size {
+        core::ptr::write_bytes(q.add(copy_size), 0, new_usable - copy_size);
+    }
+    mi::free(pu8(p));
+    pvoid(q)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_heap_rezalloc(
+    heap: *mut elymalloc_core::Heap,
+    p: *mut c_void,
+    newsize: usize,
+) -> *mut c_void {
+    mi_heap_rezalloc_sized(heap, p, usize::MAX, newsize)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_heap_recalloc_sized(
+    heap: *mut elymalloc_core::Heap,
+    p: *mut c_void,
+    oldcount: usize,
+    newcount: usize,
+    size: usize,
+) -> *mut c_void {
+    let Some(total) = newcount.checked_mul(size) else {
+        return core::ptr::null_mut();
+    };
+    let oldtotal = oldcount.saturating_mul(size);
+    mi_heap_rezalloc_sized(heap, p, oldtotal, total)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_heap_rezalloc_aligned_sized(
+    heap: *mut elymalloc_core::Heap,
+    p: *mut c_void,
+    oldsize: usize,
+    newsize: usize,
+    alignment: usize,
+) -> *mut c_void {
+    mi_heap_rezalloc_aligned_at_sized(heap, p, oldsize, newsize, alignment, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_heap_rezalloc_aligned_at_sized(
+    heap: *mut elymalloc_core::Heap,
+    p: *mut c_void,
+    oldsize: usize,
+    newsize: usize,
+    alignment: usize,
+    offset: usize,
+) -> *mut c_void {
+    if p.is_null() {
+        return mi_heap_zalloc_aligned_at(heap, newsize, alignment, offset);
+    }
+    let usable = mi::usable_size(p as *const u8);
+    let old = oldsize.min(usable);
+    let q = elymalloc_core::heap_malloc_aligned_at(heap, newsize, alignment, offset);
+    if q.is_null() {
+        return core::ptr::null_mut();
+    }
+    let copy_size = old.min(newsize);
+    if copy_size != 0 {
+        core::ptr::copy_nonoverlapping(p as *const u8, q, copy_size);
+    }
+    let new_usable = mi::usable_size(q as *const u8);
+    if new_usable > copy_size {
+        core::ptr::write_bytes(q.add(copy_size), 0, new_usable - copy_size);
+    }
+    mi::free(pu8(p));
+    pvoid(q)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_heap_recalloc_aligned_sized(
+    heap: *mut elymalloc_core::Heap,
+    p: *mut c_void,
+    oldcount: usize,
+    newcount: usize,
+    size: usize,
+    alignment: usize,
+) -> *mut c_void {
+    let Some(total) = newcount.checked_mul(size) else {
+        return core::ptr::null_mut();
+    };
+    let oldtotal = oldcount.saturating_mul(size);
+    mi_heap_rezalloc_aligned_sized(heap, p, oldtotal, total, alignment)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_heap_recalloc_aligned_at_sized(
+    heap: *mut elymalloc_core::Heap,
+    p: *mut c_void,
+    oldcount: usize,
+    newcount: usize,
+    size: usize,
+    alignment: usize,
+    offset: usize,
+) -> *mut c_void {
+    let Some(total) = newcount.checked_mul(size) else {
+        return core::ptr::null_mut();
+    };
+    let oldtotal = oldcount.saturating_mul(size);
+    mi_heap_rezalloc_aligned_at_sized(heap, p, oldtotal, total, alignment, offset)
 }
 
 #[no_mangle]
@@ -1816,12 +2165,8 @@ pub unsafe extern "C" fn mi_umalloc_aligned(
     block_size: *mut usize,
 ) -> *mut c_void {
     let p = mi::malloc_aligned(size, alignment);
-    if !block_size.is_null() {
-        *block_size = if p.is_null() {
-            0
-        } else {
-            mi::usable_size(p as *const u8)
-        };
+    if !p.is_null() && !block_size.is_null() {
+        *block_size = mi::usable_size(p as *const u8);
     }
     pvoid(p)
 }
@@ -1960,6 +2305,11 @@ pub unsafe extern "C" fn mi_arenas_print() {
         arena_print_visitor,
         &mut ctx as *mut ArenaPrintCtx as *mut c_void,
     );
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_arenas_purge() {
+    elymalloc_core::arenas_purge();
 }
 
 #[no_mangle]
@@ -2374,6 +2724,25 @@ pub unsafe extern "C" fn mi_profiler_stop(profiler: *mut elymalloc_core::Profile
     elymalloc_core::profiler_stop(profiler)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn mi_profiler_snapshot(profiler: *mut elymalloc_core::Profiler) {
+    elymalloc_core::profiler_snapshot(profiler);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_pprof_profiler_new(
+    _initial_threshold: usize,
+    _base_file_name: *const libc::c_char,
+    _alloc_interval_size: usize,
+    _inuse_interval_size: usize,
+    _time_interval_secs: usize,
+) -> *mut elymalloc_core::Profiler {
+    core::ptr::null_mut()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mi_pprof_profiler_delete(_profiler: *mut elymalloc_core::Profiler) {}
+
 // ---------------------------------------------------------------------------
 // libc override symbols (`malloc`, `free`, `posix_memalign`, …)
 // Must be strong `T` so `LD_PRELOAD` interposes glibc/musl.
@@ -2403,6 +2772,16 @@ pub unsafe extern "C" fn realloc(p: *mut c_void, newsize: usize) -> *mut c_void 
 #[no_mangle]
 pub unsafe extern "C" fn free(p: *mut c_void) {
     mi_free(p);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn free_sized(p: *mut c_void, size: usize) {
+    mi_free_sized(p, size);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn free_aligned_sized(p: *mut c_void, alignment: usize, size: usize) {
+    mi_free_aligned_sized(p, alignment, size);
 }
 
 #[no_mangle]

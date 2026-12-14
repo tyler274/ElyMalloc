@@ -30,6 +30,7 @@ mod native {
 
     static KEY: TlsSlot = TlsSlot::new();
     static DEFAULT_KEY: TlsSlot = TlsSlot::new();
+    static DONE_KEY: TlsSlot = TlsSlot::new();
     static KEY_LOCK: SpinLock = SpinLock::new();
 
     pub fn in_recursive_setup() -> bool {
@@ -67,6 +68,7 @@ mod native {
         if h.is_null() || (h as usize) < 64 {
             return;
         }
+        crate::stats::thread_sub();
         heap::abandon(h);
     }
 
@@ -96,9 +98,29 @@ mod native {
         end_bootstrap();
     }
 
+    fn ensure_done_key() {
+        if DONE_KEY.is_ready() {
+            return;
+        }
+        let _g = KEY_LOCK.lock();
+        if DONE_KEY.is_ready() {
+            return;
+        }
+        begin_bootstrap();
+        DONE_KEY.ensure(None);
+        end_bootstrap();
+    }
+
+    pub fn is_thread_done() -> bool {
+        DONE_KEY.is_ready() && unsafe { DONE_KEY.get_non_null::<u8>().is_some() }
+    }
+
     pub unsafe fn thread_heap() -> *mut ThreadHeap {
         let me = crate::os::thread_id();
         if CREATE_OWNER.load(Ordering::Acquire) == me {
+            return ptr::null_mut();
+        }
+        if is_thread_done() {
             return ptr::null_mut();
         }
         ensure_key();
@@ -127,6 +149,7 @@ mod native {
         let h = heap::create();
         if !h.is_null() {
             KEY.set_non_null(NonNull::new(h));
+            crate::stats::thread_add();
         }
         h
     }
@@ -170,7 +193,16 @@ mod native {
         BOOTSTRAP_TID.store(0, Ordering::Release);
     }
 
+    pub unsafe fn thread_init() {
+        if DONE_KEY.is_ready() {
+            DONE_KEY.set_non_null::<u8>(None);
+        }
+        let _ = thread_heap();
+    }
+
     pub unsafe fn thread_done() {
+        ensure_done_key();
+        DONE_KEY.set_non_null(Some(NonNull::<u8>::dangling()));
         if !KEY.is_ready() {
             return;
         }
@@ -188,7 +220,10 @@ mod native {
                 DEFAULT_KEY.set_non_null::<ThreadHeap>(None);
             }
         }
-        heap::abandon(h);
+        if !h.is_null() {
+            crate::stats::thread_sub();
+            heap::abandon(h);
+        }
     }
 
     #[cfg(all(unix, not(kani)))]
@@ -224,6 +259,11 @@ mod wasm {
 
     static THREAD: AtomicPtr<ThreadHeap> = AtomicPtr::new(ptr::null_mut());
     static DEFAULT: AtomicPtr<ThreadHeap> = AtomicPtr::new(ptr::null_mut());
+    static DONE: AtomicBool = AtomicBool::new(false);
+
+    pub fn is_thread_done() -> bool {
+        DONE.load(Ordering::Acquire)
+    }
 
     pub fn in_recursive_setup() -> bool {
         let me = crate::os::thread_id();
@@ -234,6 +274,9 @@ mod wasm {
     }
 
     pub unsafe fn thread_heap() -> *mut ThreadHeap {
+        if is_thread_done() {
+            return ptr::null_mut();
+        }
         let mut h = THREAD.load(Ordering::Acquire);
         if h.is_null() {
             h = heap::create();
@@ -241,6 +284,7 @@ mod wasm {
                 return ptr::null_mut();
             }
             THREAD.store(h, Ordering::Release);
+            crate::stats::thread_add();
         }
         h
     }
@@ -262,10 +306,19 @@ mod wasm {
     #[allow(dead_code)]
     pub unsafe fn force_unlock() {}
 
+    pub unsafe fn thread_init() {
+        DONE.store(false, Ordering::Release);
+        let _ = thread_heap();
+    }
+
     pub unsafe fn thread_done() {
+        DONE.store(true, Ordering::Release);
         let h = THREAD.swap(ptr::null_mut(), Ordering::AcqRel);
         DEFAULT.store(ptr::null_mut(), Ordering::Release);
-        heap::abandon(h);
+        if !h.is_null() {
+            crate::stats::thread_sub();
+            heap::abandon(h);
+        }
     }
 
     pub fn register_atfork() {}

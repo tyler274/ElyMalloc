@@ -20,6 +20,14 @@ pub const EAGAIN: i32 = libc::EAGAIN;
 #[cfg(not(unix))]
 pub const EAGAIN: i32 = 11;
 pub const EFAULT: i32 = 14;
+#[cfg(unix)]
+pub const EOVERFLOW: i32 = libc::EOVERFLOW;
+#[cfg(not(unix))]
+pub const EOVERFLOW: i32 = 132;
+#[cfg(unix)]
+pub const ENOSYS: i32 = libc::ENOSYS;
+#[cfg(not(unix))]
+pub const ENOSYS: i32 = 40;
 
 pub const PROT_NONE: i32 = 0;
 pub const PROT_READ: i32 = 1;

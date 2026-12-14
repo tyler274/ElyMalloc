@@ -114,13 +114,13 @@ int main(void) {
     for (int i = 0; i < 64; i++) {
       if (((uint8_t*)z)[i] != 0) die("heap_calloc_aligned zero");
     }
-    z = mi_heap_recalloc_aligned(ha, z, 8, 16, 32);
+    z = mi_heap_recalloc_aligned(ha, z, 4, 8, 16, 32);
     if (z == NULL || ((uintptr_t)z % 32) != 0) die("heap_recalloc_aligned");
     mi_heap_destroy(ha);
 
     uint8_t* p = (uint8_t*)mi_calloc_aligned(32, 1, 32);
     if (p == NULL) die("calloc_aligned");
-    p = (uint8_t*)mi_recalloc_aligned(p, 96, 1, 32);
+    p = (uint8_t*)mi_recalloc_aligned(p, 32, 96, 1, 32);
     if (p == NULL) die("recalloc_aligned");
     for (int i = 0; i < 96; i++) {
       if (p[i] != 0) die("recalloc_aligned zero");
@@ -134,7 +134,7 @@ int main(void) {
   }
 
   {
-    if (mi_version() != MI_MALLOC_VERSION || mi_version() != 30503) die("mi_version");
+    if (mi_version() != MI_MALLOC_VERSION || mi_version() != 30702) die("mi_version");
     mi_theap_t* theap = mi_theap_get_default();
     size_t zsize = MI_SMALL_SIZE_MAX + 64;
     uint8_t* junk = (uint8_t*)mi_theap_malloc(theap, zsize);

@@ -59,6 +59,8 @@ pub const REQUIRED_LIBC_ALIASES: &[&str] = &[
     "malloc_size",
     "malloc_usable_size",
     "malloc_good_size",
+    "free_sized",
+    "free_aligned_sized",
 ];
 
 /// `mi_*` entry points that prove the DSO is mimalloc-ABI.

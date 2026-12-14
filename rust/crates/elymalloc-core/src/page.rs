@@ -59,6 +59,9 @@ pub struct Block {
 pub struct Page {
     /// `PAGE_MAGIC` (`'MIPA'`) while the page is live.
     pub magic: u32,
+    /// Bytes at the start of each block skipped by debug uninit/freed fills
+    /// (`mi_heap_set_debug_fill_preserve`). Packs into `magic`'s alignment pad.
+    pub debug_fill_preserve: u32,
     /// Bytes per block, including padding. Always `> 0`.
     pub block_size: usize,
     /// Number of blocks carved from [`Self::area`].
@@ -139,10 +142,10 @@ fn padding_check_bytes() -> bool {
 }
 
 #[inline]
-fn debug_fill(p: *mut u8, size: usize, byte: u8) {
-    if fill_enabled() && !p.is_null() && size != 0 {
+fn debug_fill_from(p: *mut u8, skip: usize, size: usize, byte: u8) {
+    if fill_enabled() && !p.is_null() && skip < size {
         unsafe {
-            mem::fill(p, byte, size);
+            mem::fill(p.add(skip), byte, size - skip);
         }
     }
 }
@@ -419,11 +422,10 @@ pub(crate) unsafe fn init_local_free(page: *mut Page, area: *mut u8, bsize: usiz
             rnd = shuffle_usize(rnd);
         }
         let mut next = (rnd >> (8 * round)) & (slice_count - 1);
-        while counts[next] == 0 {
-            next += 1;
-            if next == slice_count {
-                next = 0;
-            }
+        let mut tries = 0usize;
+        while counts[next] == 0 && tries < slice_count {
+            next = (next + 1) & (slice_count - 1);
+            tries += 1;
         }
         counts[next] -= 1;
         let block = blocks[current];
@@ -719,8 +721,9 @@ pub unsafe fn pop_local(page: *mut Page) -> *mut u8 {
         os::reuse((*page).area, n);
     }
     clear_block_next(p);
-    debug_fill(
+    debug_fill_from(
         p,
+        (*page).debug_fill_preserve as usize,
         (*page).block_size.saturating_sub(PADDING_SIZE),
         DEBUG_UNINIT,
     );
@@ -764,8 +767,9 @@ pub unsafe fn push_local(page: *mut Page, ptr: *mut u8) {
         (*page).used = 0;
         return;
     }
-    debug_fill(
+    debug_fill_from(
         ptr,
+        (*page).debug_fill_preserve as usize,
         (*page)
             .block_size
             .saturating_sub(PADDING_SIZE)
@@ -781,8 +785,9 @@ pub unsafe fn push_local(page: *mut Page, ptr: *mut u8) {
 /// Other-thread free: lock-free push onto `thread_free` (C `mi_free_block_mt`).
 #[inline]
 pub unsafe fn push_thread_free(page: *mut Page, ptr: *mut u8) {
-    debug_fill(
+    debug_fill_from(
         ptr,
+        (*page).debug_fill_preserve as usize,
         (*page)
             .block_size
             .saturating_sub(PADDING_SIZE)
@@ -985,6 +990,73 @@ pub unsafe fn usable_size(page: *mut Page, p: *const u8) -> usize {
     } else {
         full - adjust
     }
+}
+
+/// Allocated block size for `p` (`mi_allocated_size`): the underlying size
+/// class / block payload size (including padding), matching C `mi_allocated_size`.
+pub unsafe fn allocated_size(page: *mut Page, p: *const u8) -> usize {
+    if page.is_null() || p.is_null() || !contains(page, p) {
+        return 0;
+    }
+    if (*page).is_guarded() {
+        usable_size(page, p)
+    } else {
+        (*page).block_size
+    }
+}
+
+/// Upstream C `mi_realloc_is_in_place`: keep a block in place only when
+/// `newsize` fits and does not waste more than 1/8th of the block (or ≥ 1/2
+/// for a huge singleton block whose tail can be reset), and never leave a
+/// small request on a non-small page (so `mi_free_sized(p, newsize)` stays valid).
+pub unsafe fn realloc_is_in_place(page: *mut Page, usable: usize, newsize: usize) -> bool {
+    if page.is_null() || newsize == 0 || newsize > usable {
+        return false;
+    }
+    let small_block_max = crate::bin::good_size(crate::alloc::SMALL_SIZE_MAX)
+        .saturating_add(PADDING_SIZE);
+    if !(*page).is_guarded()
+        && newsize <= crate::alloc::SMALL_SIZE_MAX
+        && (*page).block_size > small_block_max
+    {
+        return false;
+    }
+    if newsize >= usable - (usable / 8) {
+        return true;
+    }
+    // Huge singleton page: stay in place when >= half and OS can reset tail.
+    #[cfg(not(target_arch = "wasm32"))]
+    if (*page).capacity == 1
+        && !(*page).is_guarded()
+        && !(*page).is_pinned()
+        && (*page).block_size > crate::LARGE_MAX_OBJ_SIZE
+        && newsize >= usable / 2
+        && crate::options::get(crate::options::OPTION_PURGE_DELAY) >= 0
+    {
+        return true;
+    }
+    false
+}
+
+/// Reset OS pages in the unused tail of a huge singleton block shrunk in place.
+pub unsafe fn shrink_in_place(page: *mut Page, p: *mut u8, newsize: usize, usable: usize) {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !page.is_null()
+        && (*page).capacity == 1
+        && !(*page).is_guarded()
+        && !(*page).is_pinned()
+        && (*page).block_size > crate::LARGE_MAX_OBJ_SIZE
+        && newsize < usable
+        && crate::options::get(crate::options::OPTION_PURGE_DELAY) >= 0
+    {
+        let ps = os::page_size();
+        let tail_start = crate::align_up(ptrx::addr_mut(p).saturating_add(newsize), ps);
+        let tail_end = ptrx::addr_mut(p).saturating_add(usable) & !(ps - 1);
+        if tail_end > tail_start {
+            os::reset(tail_start as *mut u8, tail_end - tail_start);
+        }
+    }
+    let _ = (page, p, newsize, usable);
 }
 
 /// Bytes charged to stats for this page (class / huge payload, not the user size).

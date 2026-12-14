@@ -48,6 +48,7 @@ pub struct Profiler {
             *const Heap,
         ) -> usize,
     >,
+    pub on_snapshot: Option<unsafe extern "C" fn(*mut Profiler)>,
 }
 
 #[repr(C)]
@@ -59,6 +60,7 @@ struct SampleNode {
 }
 
 static SAMPLES: SpinLock = SpinLock::new();
+static SNAPSHOT_LOCK: SpinLock = SpinLock::new();
 static mut SAMPLE_HEAD: *mut SampleNode = ptr::null_mut();
 static mut SAMPLE_BUMP: *mut u8 = ptr::null_mut();
 static mut SAMPLE_END: *mut u8 = ptr::null_mut();
@@ -73,6 +75,7 @@ static NOSAMPLE: Profiler = Profiler {
     on_alloc: None,
     on_free: None,
     on_realloc_inplace: None,
+    on_snapshot: None,
 };
 
 unsafe fn enabled_flag(prof: *mut Profiler) -> *mut AtomicUsize {
@@ -269,16 +272,19 @@ pub unsafe fn on_free(p: *mut u8) {
 #[cfg(all(unix, not(kani)))]
 pub(crate) fn fork_lock() {
     SAMPLES.lock_raw();
+    SNAPSHOT_LOCK.lock_raw();
 }
 
 #[cfg(all(unix, not(kani)))]
 pub(crate) unsafe fn fork_unlock_parent() {
+    SNAPSHOT_LOCK.force_unlock();
     SAMPLES.force_unlock();
 }
 
 #[cfg(all(unix, not(kani)))]
 pub(crate) unsafe fn fork_unlock_child() {
     SAMPLE_OWNER.store(0, Ordering::Release);
+    SNAPSHOT_LOCK.force_unlock();
     SAMPLES.force_unlock();
 }
 
@@ -371,6 +377,17 @@ pub unsafe fn profiler_stop(profiler: *mut Profiler) -> bool {
         return true;
     }
     set_enabled(profiler, false)
+}
+
+/// `mi_profiler_snapshot`: serialize snapshot callbacks across threads.
+pub unsafe fn profiler_snapshot(profiler: *mut Profiler) {
+    if profiler.is_null() {
+        return;
+    }
+    if let Some(cb) = (*profiler).on_snapshot {
+        let _g = SNAPSHOT_LOCK.lock();
+        cb(profiler);
+    }
 }
 
 /// Inherit a subprocess profiler onto a newly created heap.
