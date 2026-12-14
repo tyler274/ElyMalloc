@@ -8,19 +8,31 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
-pub const OPTION_COUNT: usize = 50;
+pub const OPTION_COUNT: usize = 57;
 
 /// C `mi_option_e` indices used by the rewrite.
+pub const OPTION_SHOW_ERRORS: i32 = 0;
+pub const OPTION_SHOW_STATS: i32 = 1;
+pub const OPTION_VERBOSE: i32 = 2;
 pub const OPTION_PURGE_DECOMMITS: i32 = 5;
 pub const OPTION_ALLOW_LARGE_OS_PAGES: i32 = 6;
 pub const OPTION_PURGE_DELAY: i32 = 15;
 pub const OPTION_USE_NUMA_NODES: i32 = 16;
 pub const OPTION_ARENA_PURGE_MULT: i32 = 24;
 pub const OPTION_ALLOW_THP: i32 = 43;
-pub const OPTION_MINIMAL_PURGE_SIZE: i32 = 44;
-pub const OPTION_COLLECT_MERGES_STATS: i32 = 47;
+pub const OPTION_ARENA_PURGE_MIN_SIZE: i32 = 44;
+pub const OPTION_MINIMAL_PURGE_SIZE: i32 = OPTION_ARENA_PURGE_MIN_SIZE;
+pub const OPTION_STATS_MERGE_ON_COLLECT: i32 = 47;
+pub const OPTION_COLLECT_MERGES_STATS: i32 = OPTION_STATS_MERGE_ON_COLLECT;
+pub const OPTION_PROFILE_ALLOC_INTERVAL: i32 = 48;
+pub const OPTION_PROFILE_INUSE_INTERVAL: i32 = 49;
+pub const OPTION_PROFILE_TIME_INTERVAL: i32 = 50;
+pub const OPTION_PROFILE_SAMPLE_RATE: i32 = 51;
+pub const OPTION_STATS_MERGE_THRESHOLD: i32 = 52;
+pub const OPTION_ARENA_PURGE_IMMEDIATE_SIZE: i32 = 53;
+pub const OPTION_MTE: i32 = 54;
 /// C `_mi_option_last`: first index past the C enum.
-pub const C_OPTION_LAST: i32 = 48;
+pub const C_OPTION_LAST: i32 = 55;
 
 /// Names matching `mi_option_e` in `include/mimalloc.h` (index 0 .. `_mi_option_last-1`),
 /// then rewrite-only [`crate::quarantine::OPTION_QUARANTINE`] / [`crate::quarantine::OPTION_ZERO_ON_FREE`].
@@ -56,7 +68,7 @@ pub const NAMES: [&str; OPTION_COUNT] = [
     "deprecated_visit_abandoned",
     "guarded_min",
     "guarded_max",
-    "guarded_precise",
+    "deprecated_unsafe_guarded_precise",
     "guarded_sample_rate",
     "guarded_sample_seed",
     "generic_collect",
@@ -69,10 +81,17 @@ pub const NAMES: [&str; OPTION_COUNT] = [
     "page_max_reclaim",
     "page_cross_thread_max_reclaim",
     "allow_thp",
-    "minimal_purge_size",
+    "arena_purge_min_size",
     "arena_max_object_size",
     "arena_is_numa_local",
-    "collect_merges_stats",
+    "stats_merge_on_collect",
+    "profile_alloc_interval",
+    "profile_inuse_interval",
+    "profile_time_interval",
+    "profile_sample_rate",
+    "stats_merge_threshold",
+    "arena_purge_immediate_size",
+    "mte",
     // Rewrite-only (not in C `mi_option_e`). Default 0 = off.
     "quarantine",
     "zero_on_free",
@@ -88,18 +107,22 @@ pub fn init() {
     }
     set(OPTION_PURGE_DECOMMITS, 1);
     set(OPTION_PURGE_DELAY, 10);
-    set(OPTION_ARENA_PURGE_MULT, 4); // C `src/options.c` default
-    set(OPTION_COLLECT_MERGES_STATS, 1);
+    set(OPTION_ARENA_PURGE_MULT, 4); // C `src/util/options.c` default
+    set(OPTION_STATS_MERGE_ON_COLLECT, 1);
     set(18, 100); // os_tag
     set(32, 0); // guarded_sample_rate (C default 0 unless MI_GUARDED)
     set(34, 10000); // generic_collect
     set(36, 2); // page_full_retain
     set(37, 4); // page_max_candidates
-    set(42, 16); // page_cross_thread_max_reclaim
+    set(42, 32); // page_cross_thread_max_reclaim
     #[cfg(target_os = "linux")]
     set(43, 2); // allow_thp FULL (C Linux default: never split THP on purge)
     #[cfg(not(target_os = "linux"))]
     set(43, 0);
+    set(OPTION_PROFILE_ALLOC_INTERVAL, 1024 * 1024); // 1 GiB (in KiB)
+    set(OPTION_PROFILE_SAMPLE_RATE, 512 * 1024); // 512 KiB
+    set(OPTION_STATS_MERGE_THRESHOLD, 4 * 1024 * 1024); // 4 MiB
+    set(OPTION_MTE, 1);
     apply_env();
 }
 
@@ -111,8 +134,20 @@ fn apply_env() {
 }
 
 #[cfg(unix)]
+fn is_safe_env_option(opt: i32) -> bool {
+    matches!(
+        opt,
+        OPTION_SHOW_ERRORS | OPTION_SHOW_STATS | OPTION_VERBOSE | OPTION_ALLOW_THP
+    )
+}
+
+#[cfg(unix)]
 fn apply_env_unix() {
+    let elevated = unsafe { libc::geteuid() != libc::getuid() || libc::getegid() != libc::getgid() };
     for (i, name) in NAMES.iter().enumerate() {
+        if elevated && !is_safe_env_option(i as i32) {
+            continue;
+        }
         let mut key = [0u8; 80];
         let prefix = b"mimalloc_";
         if prefix.len() + name.len() + 1 > key.len() {

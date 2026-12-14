@@ -71,6 +71,64 @@ pub struct Heap {
     numa_node: i32,
     pub(crate) stats: AllocStats,
     pub(crate) profiler: AtomicPtr<crate::profile::Profiler>,
+    pub(crate) debug_fill_preserve: usize,
+    released_tids: [u32; 32],
+    released_len: usize,
+}
+
+static DONE_LOCK: SpinLock = SpinLock::new();
+static DONE_THEAP: AtomicPtr<ThreadHeap> = AtomicPtr::new(ptr::null_mut());
+
+#[inline]
+unsafe fn sync_page_preserve(h: *mut ThreadHeap, page: *mut Page) {
+    if !h.is_null() && !page.is_null() {
+        let owner = (*h).owner;
+        if !owner.is_null() && (*owner).magic == HEAP_MAGIC {
+            (*page).debug_fill_preserve = (*owner).debug_fill_preserve.min(u32::MAX as usize) as u32;
+        }
+    }
+}
+
+unsafe fn done_theap() -> *mut ThreadHeap {
+    let cur = DONE_THEAP.load(Ordering::Acquire);
+    if !cur.is_null() {
+        return cur;
+    }
+    let h = create();
+    if !h.is_null() {
+        DONE_THEAP.store(h, Ordering::Release);
+    }
+    h
+}
+
+pub unsafe fn done_malloc(size: usize) -> *mut u8 {
+    let _g = DONE_LOCK.lock();
+    let th = done_theap();
+    if th.is_null() {
+        os::enomem();
+        return ptr::null_mut();
+    }
+    theap_malloc(th, size)
+}
+
+pub unsafe fn done_malloc_aligned(size: usize, align: usize) -> *mut u8 {
+    let _g = DONE_LOCK.lock();
+    let th = done_theap();
+    if th.is_null() {
+        os::enomem();
+        return ptr::null_mut();
+    }
+    theap_malloc_aligned(th, size, align)
+}
+
+pub unsafe fn done_malloc_aligned_at(size: usize, align: usize, offset: usize) -> *mut u8 {
+    let _g = DONE_LOCK.lock();
+    let th = done_theap();
+    if th.is_null() {
+        os::enomem();
+        return ptr::null_mut();
+    }
+    theap_malloc_aligned_at(th, size, align, offset)
 }
 
 static mut HEAP_BUMP: *mut u8 = ptr::null_mut();
@@ -352,6 +410,7 @@ unsafe fn new_page(h: *mut ThreadHeap, bin: usize, block_size: usize) -> *mut Pa
     }
     (*page).heap.store(h, Ordering::Release);
     (*page).subproc = (*h).subproc;
+    sync_page_preserve(h, page);
     (*h).stats.add_page();
     list_push(&mut (*h).lists[bin], page);
     page
@@ -371,6 +430,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
     let block_size = bin::bin_size(bin);
     let mut page = (*h).current[bin];
     if !page.is_null() {
+        sync_page_preserve(h, page);
         let p = page::pop_or_collect(page);
         if !p.is_null() {
             crate::stats::malloc_add(block_size);
@@ -385,6 +445,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
     page = (*h).lists[bin];
     let mut n = 0u32;
     while !page.is_null() {
+        sync_page_preserve(h, page);
         let p = page::pop_or_collect(page);
         if !p.is_null() {
             (*h).current[bin] = page;
@@ -403,6 +464,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
         os::enomem();
         return ptr::null_mut();
     }
+    sync_page_preserve(h, page);
     (*h).current[bin] = page;
     let p = page::pop_local(page);
     if p.is_null() {
@@ -418,6 +480,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
         }
         (*fresh).heap.store(h, Ordering::Release);
         (*fresh).subproc = (*h).subproc;
+        sync_page_preserve(h, fresh);
         (*h).stats.add_page();
         list_push(&mut (*h).lists[bin], fresh);
         (*h).current[bin] = fresh;
@@ -453,6 +516,7 @@ pub unsafe fn malloc_huge_at(
     }
     (*page).heap.store(h, Ordering::Release);
     (*page).subproc = (*h).subproc;
+    sync_page_preserve(h, page);
     (*h).stats.add_page();
     list_push(&mut (*h).huge, page);
     let p = page::pop_local(page);
@@ -510,6 +574,7 @@ unsafe fn malloc_guarded(h: *mut ThreadHeap, size: usize, align: usize) -> *mut 
     }
     (*page).heap.store(h, Ordering::Release);
     (*page).subproc = (*h).subproc;
+    sync_page_preserve(h, page);
     (*h).stats.add_page();
     list_push(&mut (*h).huge, page);
     let raw = page::pop_local(page);
@@ -894,6 +959,135 @@ pub unsafe fn theap_malloc_aligned(th: *mut ThreadHeap, size: usize, align: usiz
     }
 }
 
+#[inline]
+unsafe fn heap_is_released_for_me(h: *const Heap) -> bool {
+    let me = os::thread_id();
+    let n = (*h).released_len.min((*h).released_tids.len());
+    for i in 0..n {
+        if (*h).released_tids[i] == me {
+            return true;
+        }
+    }
+    false
+}
+
+/// `mi_thread_heap_release`: mark `h` released for the calling thread so future
+/// allocations in `h` from this thread return NULL (blocks can still be freed).
+pub unsafe fn thread_heap_release(h: *mut Heap) {
+    if !heap_is_ok(h) || (*h).is_main {
+        return;
+    }
+    let me = os::thread_id();
+    let _g = (*h).lock.lock();
+    if heap_is_released_for_me(h) {
+        return;
+    }
+    let len = (*h).released_len;
+    if len < (*h).released_tids.len() {
+        (*h).released_tids[len] = me;
+        (*h).released_len = len + 1;
+    } else {
+        (*h).released_tids[len % (*h).released_tids.len()] = me;
+    }
+}
+
+/// `mi_heap_set_debug_fill_preserve`: skip the first `preserve` bytes on debug fills.
+pub unsafe fn heap_set_debug_fill_preserve(h: *mut Heap, preserve: usize) {
+    crate::init();
+    let h = if h.is_null() { heap_main() } else { h };
+    if !heap_is_ok(h) {
+        return;
+    }
+    if (*h).is_main {
+        (*h).debug_fill_preserve = preserve;
+        let th = crate::tls::default_theap();
+        if !th.is_null() {
+            set_theap_preserve(th, preserve);
+        }
+        return;
+    }
+    let _g = (*h).lock.lock();
+    (*h).debug_fill_preserve = preserve;
+    if !(*h).inner.is_null() {
+        set_theap_preserve((*h).inner, preserve);
+    }
+}
+
+unsafe fn set_theap_preserve(th: *mut ThreadHeap, preserve: usize) {
+    let p = preserve.min(u32::MAX as usize) as u32;
+    for bin in 0..BIN_COUNT {
+        let mut page = (*th).lists[bin];
+        while !page.is_null() {
+            (*page).debug_fill_preserve = p;
+            page = (*page).next;
+        }
+    }
+    let mut page = (*th).huge;
+    while !page.is_null() {
+        (*page).debug_fill_preserve = p;
+        page = (*page).next;
+    }
+}
+
+/// `mi_theap_get_heap`.
+pub unsafe fn theap_get_heap(th: *const ThreadHeap) -> *mut Heap {
+    if th.is_null() {
+        return ptr::null_mut();
+    }
+    let owner = (*th).owner;
+    if owner.is_null() || (*owner).magic != HEAP_MAGIC {
+        heap_main()
+    } else {
+        owner
+    }
+}
+
+/// `mi_theap_quiescent_abandon`: abandon all pages of `th`, keeping `th` valid.
+pub unsafe fn theap_quiescent_abandon(th: *mut ThreadHeap) {
+    if th.is_null() {
+        return;
+    }
+    abandon_pages_only(th);
+}
+
+/// `mi_theap_delete`: abandon pages and delete a non-main theap.
+pub unsafe fn theap_delete(th: *mut ThreadHeap) {
+    if th.is_null() {
+        return;
+    }
+    if th == crate::tls::default_theap() {
+        let _ = crate::tls::set_default_theap(ptr::null_mut());
+    }
+    let owner = (*th).owner;
+    if !owner.is_null() && (*owner).magic == HEAP_MAGIC && (*owner).inner == th {
+        (*owner).inner = ptr::null_mut();
+    }
+    abandon(th);
+}
+
+/// `mi_thread_id_of`: return owner thread ID of the page containing `p` (0 if none).
+pub unsafe fn thread_id_of(p: *const u8) -> usize {
+    if p.is_null() {
+        return 0;
+    }
+    crate::init();
+    let page = crate::page_map::get(p);
+    if page.is_null() || (*page).magic != page::PAGE_MAGIC {
+        return 0;
+    }
+    let th = (*page).heap.load(Ordering::Acquire);
+    if th.is_null() {
+        0
+    } else {
+        (*th).tid as usize
+    }
+}
+
+/// `mi_arenas_purge`: force-collect and purge empty pages across heaps.
+pub unsafe fn arenas_purge() {
+    collect_all(true);
+}
+
 /// `mi_heap_malloc`.
 pub unsafe fn heap_malloc(h: *mut Heap, size: usize) -> *mut u8 {
     if !heap_is_ok(h) {
@@ -901,9 +1095,18 @@ pub unsafe fn heap_malloc(h: *mut Heap, size: usize) -> *mut u8 {
         return ptr::null_mut();
     }
     if (*h).is_main {
+        if crate::tls::is_thread_done() {
+            return done_malloc(size);
+        }
         return theap_malloc(crate::tls::thread_heap(), size);
     }
+    if crate::tls::is_thread_done() {
+        return ptr::null_mut();
+    }
     let _g = (*h).lock.lock();
+    if heap_is_released_for_me(h) {
+        return ptr::null_mut();
+    }
     theap_malloc((*h).inner, size)
 }
 
@@ -914,9 +1117,18 @@ pub unsafe fn heap_malloc_aligned(h: *mut Heap, size: usize, align: usize) -> *m
         return ptr::null_mut();
     }
     if (*h).is_main {
+        if crate::tls::is_thread_done() {
+            return done_malloc_aligned(size, align);
+        }
         return theap_malloc_aligned(crate::tls::thread_heap(), size, align);
     }
+    if crate::tls::is_thread_done() {
+        return ptr::null_mut();
+    }
     let _g = (*h).lock.lock();
+    if heap_is_released_for_me(h) {
+        return ptr::null_mut();
+    }
     theap_malloc_aligned((*h).inner, size, align)
 }
 
@@ -970,9 +1182,18 @@ pub unsafe fn heap_malloc_aligned_at(
         return ptr::null_mut();
     }
     if (*h).is_main {
+        if crate::tls::is_thread_done() {
+            return done_malloc_aligned_at(size, align, offset);
+        }
         return theap_malloc_aligned_at(crate::tls::thread_heap(), size, align, offset);
     }
+    if crate::tls::is_thread_done() {
+        return ptr::null_mut();
+    }
     let _g = (*h).lock.lock();
+    if heap_is_released_for_me(h) {
+        return ptr::null_mut();
+    }
     theap_malloc_aligned_at((*h).inner, size, align, offset)
 }
 
@@ -1022,8 +1243,7 @@ pub unsafe fn maybe_retire(h: *mut ThreadHeap, page: *mut Page) {
     page::destroy(page);
 }
 
-/// Thread is exiting: abandon in-use pages, free empty ones, recycle the heap.
-pub unsafe fn abandon(h: *mut ThreadHeap) {
+unsafe fn abandon_pages_only(h: *mut ThreadHeap) {
     if h.is_null() {
         return;
     }
@@ -1070,12 +1290,21 @@ pub unsafe fn abandon(h: *mut ThreadHeap) {
         }
         page = next;
     }
+}
+
+/// Thread is exiting: abandon in-use pages, free empty ones, recycle the heap.
+pub unsafe fn abandon(h: *mut ThreadHeap) {
+    if h.is_null() {
+        return;
+    }
+    abandon_pages_only(h);
     meta_free(h);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 pub fn fork_lock_meta() {
+    DONE_LOCK.lock_raw();
     META_LOCK.lock_raw();
     crate::arena::fork_lock();
     crate::subproc::fork_lock();
@@ -1087,6 +1316,7 @@ pub unsafe fn force_unlock_meta() {
     crate::subproc::force_unlock();
     crate::arena::force_unlock();
     META_LOCK.force_unlock();
+    DONE_LOCK.force_unlock();
 }
 
 /// Reset every heap lock after `fork` in the child.

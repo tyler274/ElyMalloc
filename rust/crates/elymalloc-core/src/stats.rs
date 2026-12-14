@@ -1,7 +1,7 @@
 //! Process-wide counters used to fill `mi_stats_t`.
 //!
 //! Updated with relaxed atomics on malloc/free/mmap. [`Stats`] is
-//! layout-compatible with C `MI_STAT_VERSION` 5 so `mi_stats_get` can
+//! layout-compatible with C `MI_STAT_VERSION` 6 so `mi_stats_get` can
 //! be copied into a C `mi_stats_t`.
 
 use core::sync::atomic::{AtomicI64, Ordering};
@@ -10,10 +10,15 @@ static PAGES_CURRENT: AtomicI64 = AtomicI64::new(0);
 static PAGES_TOTAL: AtomicI64 = AtomicI64::new(0);
 static PAGES_PEAK: AtomicI64 = AtomicI64::new(0);
 static HEAPS_CURRENT: AtomicI64 = AtomicI64::new(0);
+static THREADS_CURRENT: AtomicI64 = AtomicI64::new(0);
+static THREADS_TOTAL: AtomicI64 = AtomicI64::new(0);
+static THREADS_PEAK: AtomicI64 = AtomicI64::new(0);
 static MALLOC_CURRENT: AtomicI64 = AtomicI64::new(0);
 static MALLOC_TOTAL: AtomicI64 = AtomicI64::new(0);
 static MALLOC_PEAK: AtomicI64 = AtomicI64::new(0);
 static MALLOC_COUNT: AtomicI64 = AtomicI64::new(0);
+static FREE_COUNT: AtomicI64 = AtomicI64::new(0);
+static FREED_BYTES: AtomicI64 = AtomicI64::new(0);
 static RESERVED_CURRENT: AtomicI64 = AtomicI64::new(0);
 static RESERVED_TOTAL: AtomicI64 = AtomicI64::new(0);
 static RESERVED_PEAK: AtomicI64 = AtomicI64::new(0);
@@ -26,24 +31,14 @@ static PURGE_CALLS: AtomicI64 = AtomicI64::new(0);
 static RESET: AtomicI64 = AtomicI64::new(0);
 static RESET_CALLS: AtomicI64 = AtomicI64::new(0);
 static ARENA_COUNT: AtomicI64 = AtomicI64::new(0);
+static ARENA_PURGES: AtomicI64 = AtomicI64::new(0);
 
 fn peak_add(current: &AtomicI64, peak: &AtomicI64, total: Option<&AtomicI64>, n: i64) {
     if let Some(total) = total {
         total.fetch_add(n, Ordering::Relaxed);
     }
     let cur = current.fetch_add(n, Ordering::Relaxed) + n;
-    loop {
-        let p = peak.load(Ordering::Relaxed);
-        if cur <= p {
-            break;
-        }
-        if peak
-            .compare_exchange_weak(p, cur, Ordering::Relaxed, Ordering::Relaxed)
-            .is_ok()
-        {
-            break;
-        }
-    }
+    peak.fetch_max(cur, Ordering::Relaxed);
 }
 
 pub fn page_add() {
@@ -60,6 +55,14 @@ pub fn heap_add() {
 
 pub fn heap_sub() {
     HEAPS_CURRENT.fetch_sub(1, Ordering::Relaxed);
+}
+
+pub fn thread_add() {
+    peak_add(&THREADS_CURRENT, &THREADS_PEAK, Some(&THREADS_TOTAL), 1);
+}
+
+pub fn thread_sub() {
+    THREADS_CURRENT.fetch_sub(1, Ordering::Relaxed);
 }
 
 pub fn pages_current() -> i64 {
@@ -82,11 +85,11 @@ pub struct StatCounter {
     pub total: i64,
 }
 
-pub const STAT_VERSION: usize = 5;
+pub const STAT_VERSION: usize = 6;
 pub const BIN_HUGE: usize = 73;
 pub const CBIN_COUNT: usize = 6;
 
-/// Layout-compatible with C `mi_stats_t` (v3 / `MI_STAT_VERSION` 5).
+/// Layout-compatible with C `mi_stats_t` (v3 / `MI_STAT_VERSION` 6).
 #[repr(C)]
 pub struct Stats {
     pub size: usize,
@@ -99,16 +102,16 @@ pub struct Stats {
     pub page_committed: StatCount,
     pub pages_abandoned: StatCount,
     pub threads: StatCount,
-    pub malloc_normal: StatCount,
-    pub malloc_huge: StatCount,
+    pub allocated: StatCount,
+    pub malloc_count: StatCounter,
+    pub free_count: StatCounter,
+    pub freed: StatCounter,
     pub malloc_requested: StatCounter,
     pub mmap_calls: StatCounter,
     pub commit_calls: StatCounter,
     pub reset_calls: StatCounter,
     pub purge_calls: StatCounter,
     pub arena_count: StatCounter,
-    pub malloc_normal_count: StatCounter,
-    pub malloc_huge_count: StatCounter,
     pub malloc_guarded_count: StatCounter,
     pub arena_rollback_count: StatCounter,
     pub arena_purges: StatCounter,
@@ -128,10 +131,15 @@ pub struct Stats {
     pub pages_reclaim_on_free: StatCounter,
     pub pages_reabandon_full: StatCounter,
     pub pages_unabandon_busy_wait: StatCounter,
+    pub pages_unown_cas_retry: StatCounter,
     pub heaps_delete_wait: StatCounter,
     pub pages_stat_updates: StatCounter,
     pub pages_stat_update_count: StatCounter,
     pub profile_samples: StatCounter,
+    pub malloc_normal: StatCount,
+    pub malloc_huge: StatCount,
+    pub malloc_normal_count: StatCounter,
+    pub malloc_huge_count: StatCounter,
     pub stat_reserved: [StatCount; 4],
     pub stat_counter_reserved: [StatCounter; 4],
     pub malloc_bins: [StatCount; BIN_HUGE + 1],
@@ -150,12 +158,25 @@ pub unsafe fn fill(out: *mut Stats) {
     (*out).pages.current = PAGES_CURRENT.load(Ordering::Relaxed);
     (*out).pages.total = PAGES_TOTAL.load(Ordering::Relaxed);
     (*out).pages.peak = PAGES_PEAK.load(Ordering::Relaxed);
+    (*out).threads.current = THREADS_CURRENT.load(Ordering::Relaxed);
+    (*out).threads.total = THREADS_TOTAL.load(Ordering::Relaxed);
+    (*out).threads.peak = THREADS_PEAK.load(Ordering::Relaxed);
     (*out).heaps.current = HEAPS_CURRENT.load(Ordering::Relaxed);
-    (*out).malloc_requested.total = MALLOC_TOTAL.load(Ordering::Relaxed);
-    (*out).malloc_normal.current = MALLOC_CURRENT.load(Ordering::Relaxed);
-    (*out).malloc_normal.total = MALLOC_TOTAL.load(Ordering::Relaxed);
-    (*out).malloc_normal.peak = MALLOC_PEAK.load(Ordering::Relaxed);
-    (*out).malloc_normal_count.total = MALLOC_COUNT.load(Ordering::Relaxed);
+    let m_cur = MALLOC_CURRENT.load(Ordering::Relaxed);
+    let m_tot = MALLOC_TOTAL.load(Ordering::Relaxed);
+    let m_pk = MALLOC_PEAK.load(Ordering::Relaxed);
+    let m_cnt = MALLOC_COUNT.load(Ordering::Relaxed);
+    (*out).allocated.current = m_cur;
+    (*out).allocated.total = m_tot;
+    (*out).allocated.peak = m_pk;
+    (*out).malloc_count.total = m_cnt;
+    (*out).free_count.total = FREE_COUNT.load(Ordering::Relaxed);
+    (*out).freed.total = FREED_BYTES.load(Ordering::Relaxed);
+    (*out).malloc_requested.total = m_tot;
+    (*out).malloc_normal.current = m_cur;
+    (*out).malloc_normal.total = m_tot;
+    (*out).malloc_normal.peak = m_pk;
+    (*out).malloc_normal_count.total = m_cnt;
     (*out).reserved.current = RESERVED_CURRENT.load(Ordering::Relaxed);
     (*out).reserved.total = RESERVED_TOTAL.load(Ordering::Relaxed);
     (*out).reserved.peak = RESERVED_PEAK.load(Ordering::Relaxed);
@@ -168,6 +189,7 @@ pub unsafe fn fill(out: *mut Stats) {
     (*out).reset.total = RESET.load(Ordering::Relaxed);
     (*out).reset_calls.total = RESET_CALLS.load(Ordering::Relaxed);
     (*out).arena_count.total = ARENA_COUNT.load(Ordering::Relaxed);
+    (*out).arena_purges.total = ARENA_PURGES.load(Ordering::Relaxed);
     (*out).malloc_guarded_count.total = GUARDED_COUNT.load(Ordering::Relaxed);
     (*out).pages_os_allocated.current = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
     (*out).pages_os_allocated.total = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
@@ -289,11 +311,19 @@ impl AllocStats {
         if out.is_null() {
             return;
         }
-        (*out).malloc_requested.total = self.malloc_total.load(Ordering::Relaxed);
-        (*out).malloc_normal.current = self.malloc_current.load(Ordering::Relaxed);
-        (*out).malloc_normal.total = self.malloc_total.load(Ordering::Relaxed);
-        (*out).malloc_normal.peak = self.malloc_peak.load(Ordering::Relaxed);
-        (*out).malloc_normal_count.total = self.malloc_count.load(Ordering::Relaxed);
+        let cur = self.malloc_current.load(Ordering::Relaxed);
+        let tot = self.malloc_total.load(Ordering::Relaxed);
+        let pk = self.malloc_peak.load(Ordering::Relaxed);
+        let cnt = self.malloc_count.load(Ordering::Relaxed);
+        (*out).allocated.current = cur;
+        (*out).allocated.total = tot;
+        (*out).allocated.peak = pk;
+        (*out).malloc_count.total = cnt;
+        (*out).malloc_requested.total = tot;
+        (*out).malloc_normal.current = cur;
+        (*out).malloc_normal.total = tot;
+        (*out).malloc_normal.peak = pk;
+        (*out).malloc_normal_count.total = cnt;
         (*out).pages.current = self.pages_current.load(Ordering::Relaxed);
         (*out).pages.total = self.pages_total.load(Ordering::Relaxed);
         (*out).pages.peak = self.pages_peak.load(Ordering::Relaxed);
@@ -303,13 +333,23 @@ impl AllocStats {
         if out.is_null() {
             return;
         }
-        (*out).malloc_requested.total += self.malloc_total.load(Ordering::Relaxed);
-        (*out).malloc_normal.current += self.malloc_current.load(Ordering::Relaxed);
-        (*out).malloc_normal.total += self.malloc_total.load(Ordering::Relaxed);
-        if self.malloc_peak.load(Ordering::Relaxed) > (*out).malloc_normal.peak {
-            (*out).malloc_normal.peak = self.malloc_peak.load(Ordering::Relaxed);
+        let cur = self.malloc_current.load(Ordering::Relaxed);
+        let tot = self.malloc_total.load(Ordering::Relaxed);
+        let pk = self.malloc_peak.load(Ordering::Relaxed);
+        let cnt = self.malloc_count.load(Ordering::Relaxed);
+        (*out).allocated.current += cur;
+        (*out).allocated.total += tot;
+        if pk > (*out).allocated.peak {
+            (*out).allocated.peak = pk;
         }
-        (*out).malloc_normal_count.total += self.malloc_count.load(Ordering::Relaxed);
+        (*out).malloc_count.total += cnt;
+        (*out).malloc_requested.total += tot;
+        (*out).malloc_normal.current += cur;
+        (*out).malloc_normal.total += tot;
+        if pk > (*out).malloc_normal.peak {
+            (*out).malloc_normal.peak = pk;
+        }
+        (*out).malloc_normal_count.total += cnt;
         (*out).pages.current += self.pages_current.load(Ordering::Relaxed);
         (*out).pages.total += self.pages_total.load(Ordering::Relaxed);
         if self.pages_peak.load(Ordering::Relaxed) > (*out).pages.peak {
@@ -326,6 +366,8 @@ pub fn reset() {
     MALLOC_TOTAL.store(0, Ordering::Relaxed);
     MALLOC_PEAK.store(0, Ordering::Relaxed);
     MALLOC_COUNT.store(0, Ordering::Relaxed);
+    FREE_COUNT.store(0, Ordering::Relaxed);
+    FREED_BYTES.store(0, Ordering::Relaxed);
     RESERVED_CURRENT.store(0, Ordering::Relaxed);
     RESERVED_TOTAL.store(0, Ordering::Relaxed);
     RESERVED_PEAK.store(0, Ordering::Relaxed);
@@ -338,6 +380,7 @@ pub fn reset() {
     RESET.store(0, Ordering::Relaxed);
     RESET_CALLS.store(0, Ordering::Relaxed);
     ARENA_COUNT.store(0, Ordering::Relaxed);
+    ARENA_PURGES.store(0, Ordering::Relaxed);
     GUARDED_COUNT.store(0, Ordering::Relaxed);
     PAGES_OS_ALLOCATED.store(0, Ordering::Relaxed);
     PROFILE_SAMPLES.store(0, Ordering::Relaxed);
@@ -375,6 +418,8 @@ pub fn profile_sample_add() {
 
 pub fn malloc_sub(bytes: usize) {
     MALLOC_CURRENT.fetch_sub(bytes as i64, Ordering::Relaxed);
+    FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+    FREED_BYTES.fetch_add(bytes as i64, Ordering::Relaxed);
 }
 
 pub fn mmap_map(size: usize, committed: bool) {
@@ -411,6 +456,7 @@ pub fn commit_add(size: usize) {
 pub fn purge(size: usize) {
     PURGE_CALLS.fetch_add(1, Ordering::Relaxed);
     PURGED.fetch_add(size as i64, Ordering::Relaxed);
+    ARENA_PURGES.fetch_add(1, Ordering::Relaxed);
 }
 
 /// C `_mi_os_reset`: `reset` / `reset_calls` counters.

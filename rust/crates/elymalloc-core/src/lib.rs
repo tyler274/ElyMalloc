@@ -134,8 +134,8 @@ pub const MAX_ALLOC: usize = isize::MAX as usize;
 pub const MAX_ALIGN_SIZE: usize = 16;
 /// 8-byte `{canary, delta}` trailer at the end of every block (C `MI_PADDING`).
 pub const PADDING_SIZE: usize = 8;
-/// Packed as `major*10000 + minor*100 + patch` (C `MI_MALLOC_VERSION` for 3.5.3).
-pub const MI_MALLOC_VERSION: i32 = 30503;
+/// Packed as `major*10000 + minor*100 + patch` (C `MI_MALLOC_VERSION` for 3.7.2).
+pub const MI_MALLOC_VERSION: i32 = 30702;
 
 static INIT_DONE: AtomicBool = AtomicBool::new(false);
 static INIT_LOCK: spin::SpinLock = spin::SpinLock::new();
@@ -230,34 +230,39 @@ pub(crate) unsafe fn fork_child() {
 }
 
 pub use alloc::{
-    aligned_alloc, calloc, collect, collect_reduce, expand, free, free_size, free_size_aligned,
-    good_size, malloc, malloc_aligned, malloc_aligned_at, manage_os_memory_ex, memalign,
-    posix_memalign, pvalloc, realloc, reallocarr, reallocarray, reallocf, realpath,
-    reserve_os_memory, reserve_os_memory_ex, rezalloc, rezalloc_aligned, rezalloc_aligned_at,
-    strdup, strndup, ufree, umalloc, urealloc, usable_size, valloc, wmalloc_small, wzalloc_small,
-    VERSION,
+    aligned_alloc, allocated_size, calloc, collect, collect_reduce, expand, free, free_size,
+    free_size_aligned, good_size, malloc, malloc_aligned, malloc_aligned_at, manage_os_memory_ex,
+    memalign, posix_memalign, pvalloc, realloc, realloc_aligned, reallocarr, reallocarray,
+    reallocf, realpath, reserve_os_memory, reserve_os_memory_ex, rezalloc, rezalloc_aligned,
+    rezalloc_aligned_at, rezalloc_aligned_at_sized, rezalloc_aligned_sized, rezalloc_sized, strdup,
+    strndup, ufree, umalloc, urealloc, urealloc_aligned, usable_size, uzalloc, valloc,
+    wmalloc_small, wzalloc_small, VERSION,
 };
 pub use arena::{self as mi_arena, Arena};
 pub use global::ElyMalloc;
 pub use heap::{
-    any_heap_contains, collect_all, heap_collect, heap_contains, heap_delete, heap_destroy,
-    heap_main, heap_malloc, heap_malloc_aligned, heap_malloc_aligned_at, heap_new,
-    heap_new_in_arena, heap_numa_node, heap_of, heap_set_numa_affinity, heap_stats_get,
-    heap_stats_merge_to_subproc, heap_theap, heap_visit_abandoned_blocks, heap_visit_blocks,
-    page_is_under_utilized, stats_merge, theap_collect, theap_get_default,
+    any_heap_contains, arenas_purge, collect_all, heap_collect, heap_contains, heap_delete,
+    heap_destroy, heap_main, heap_malloc, heap_malloc_aligned, heap_malloc_aligned_at, heap_new,
+    heap_new_in_arena, heap_numa_node, heap_of, heap_set_debug_fill_preserve,
+    heap_set_numa_affinity, heap_stats_get, heap_stats_merge_to_subproc, heap_theap,
+    heap_visit_abandoned_blocks, heap_visit_blocks, page_is_under_utilized, stats_merge,
+    theap_collect, theap_delete, theap_get_default, theap_get_heap,
     theap_guarded_set_sample_rate, theap_guarded_set_size_bound, theap_malloc,
-    theap_malloc_aligned, theap_malloc_aligned_at, theap_set_default, theap_set_in_threadpool,
-    theap_stats_get, theap_stats_merge_to_heap, theap_visit_blocks, theap_wmalloc_small,
-    theap_wzalloc_small, BlockVisitFun, Heap, HeapArea, Theap,
+    theap_malloc_aligned, theap_malloc_aligned_at, theap_quiescent_abandon, theap_set_default,
+    theap_set_in_threadpool, theap_stats_get, theap_stats_merge_to_heap, theap_visit_blocks,
+    theap_wmalloc_small, theap_wzalloc_small, thread_heap_release, thread_id_of, BlockVisitFun,
+    Heap, HeapArea, Theap,
 };
+pub use hooks::error as report_error;
 pub use options as mi_options;
+pub use os::ENOSYS;
 pub use profile::{
-    heap_profile, heap_profile_disable, profile as attach_profile, profiler_start, profiler_stop,
-    subproc_profile, Profiler, ProfilerSampleData,
+    heap_profile, heap_profile_disable, profile as attach_profile, profiler_snapshot,
+    profiler_start, profiler_stop, subproc_profile, Profiler, ProfilerSampleData,
 };
 pub use stats::{self as mi_stats, Stats};
 pub use subproc::{self as mi_subproc, Subproc, SubprocId};
-pub use tls::thread_done;
+pub use tls::{thread_done, thread_init};
 
 /// Abort without allocating. Used by the cdylib panic handler.
 pub fn abort() -> ! {
@@ -288,9 +293,9 @@ mod tests {
     }
 
     #[test]
-    fn version_matches_c_3_5_3() {
-        assert_eq!(super::MI_MALLOC_VERSION, 30503);
-        assert_eq!(alloc::VERSION, 30503);
+    fn version_matches_c_3_7_2() {
+        assert_eq!(super::MI_MALLOC_VERSION, 30702);
+        assert_eq!(alloc::VERSION, 30702);
     }
 
     #[test]
@@ -1473,6 +1478,7 @@ mod tests {
                 on_alloc: None,
                 on_free: None,
                 on_realloc_inplace: None,
+                on_snapshot: None,
             };
             unsafe extern "C" fn on_alloc(
                 _p: *mut crate::Profiler,
@@ -1561,12 +1567,12 @@ mod tests {
     fn option_names_match_c_enum() {
         let c = c_option_enum();
         assert_eq!(c.len(), crate::options::C_OPTION_LAST as usize);
-        let pos = c.iter().position(|n| n == "collect_merges_stats");
+        let pos = c.iter().position(|n| n == "stats_merge_on_collect");
         assert_eq!(
             pos,
-            Some(crate::options::OPTION_COLLECT_MERGES_STATS as usize)
+            Some(crate::options::OPTION_STATS_MERGE_ON_COLLECT as usize)
         );
-        assert_eq!(crate::options::OPTION_COLLECT_MERGES_STATS, 47);
+        assert_eq!(crate::options::OPTION_STATS_MERGE_ON_COLLECT, 47);
         for (i, name) in c.iter().enumerate() {
             assert_eq!(crate::options::NAMES[i], name.as_str(), "option index {i}");
         }
@@ -1581,9 +1587,14 @@ mod tests {
             (crate::options::OPTION_ARENA_PURGE_MULT, "arena_purge_mult"),
             (crate::options::OPTION_ALLOW_THP, "allow_thp"),
             (
-                crate::options::OPTION_MINIMAL_PURGE_SIZE,
-                "minimal_purge_size",
+                crate::options::OPTION_ARENA_PURGE_MIN_SIZE,
+                "arena_purge_min_size",
             ),
+            (
+                crate::options::OPTION_STATS_MERGE_ON_COLLECT,
+                "stats_merge_on_collect",
+            ),
+            (crate::options::OPTION_MTE, "mte"),
         ] {
             assert_eq!(c[k as usize], name);
         }
@@ -1602,7 +1613,7 @@ mod tests {
         );
         crate::init();
         assert!(crate::options::is_enabled(
-            crate::options::OPTION_COLLECT_MERGES_STATS
+            crate::options::OPTION_STATS_MERGE_ON_COLLECT
         ));
     }
 

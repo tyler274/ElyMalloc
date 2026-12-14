@@ -1,4 +1,4 @@
-/* Public-API probe for mimalloc-profile.h (C v3.5.3).
+/* Public-API probe for mimalloc-profile.h (C v3.7.2).
  * Upstream test/test-profile.c includes mimalloc/internal.h; this binary
  * only uses the exported hooks so it can link against the rewrite cdylib. */
 
@@ -13,6 +13,7 @@ typedef struct {
   mi_profiler_t profiler;
   uint64_t alloc_count;
   uint64_t free_count;
+  uint64_t snapshot_count;
   size_t last_size;
   uint64_t last_upscaled;
   void* last_ptr;
@@ -20,7 +21,7 @@ typedef struct {
 
 static size_t on_alloc(mi_profiler_t* profiler, mi_profiler_sample_data_t* data, void* ptr,
                        size_t requested_size, size_t threshold, uint64_t bytes_since_last_sample,
-                       const mi_heap_t* heap) {
+                       mi_heap_t* heap) {
   (void)threshold;
   (void)heap;
   my_profiler_t* prof = (my_profiler_t*)profiler;
@@ -35,7 +36,7 @@ static size_t on_alloc(mi_profiler_t* profiler, mi_profiler_sample_data_t* data,
 }
 
 static void on_free(mi_profiler_t* profiler, mi_profiler_sample_data_t* data, void* ptr,
-                    const mi_heap_t* heap) {
+                    mi_heap_t* heap) {
   (void)data;
   (void)ptr;
   (void)heap;
@@ -43,8 +44,14 @@ static void on_free(mi_profiler_t* profiler, mi_profiler_sample_data_t* data, vo
   prof->free_count++;
 }
 
+static void on_snapshot(mi_profiler_t* profiler) {
+  my_profiler_t* prof = (my_profiler_t*)profiler;
+  prof->snapshot_count++;
+}
+
 static my_profiler_t my_profiler = {
-    {NULL, sizeof(void*), 0, &on_alloc, &on_free, NULL},
+    {NULL, sizeof(void*), 0, &on_alloc, &on_free, NULL, &on_snapshot},
+    0,
     0,
     0,
     0,
@@ -73,6 +80,10 @@ int main(void) {
   sampled = NULL;
   if (my_profiler.free_count == 0 || my_profiler.free_count > my_profiler.alloc_count) {
     return 4;
+  }
+  mi_profiler_snapshot(&my_profiler.profiler);
+  if (my_profiler.snapshot_count != 1) {
+    return 5;
   }
   mi_profiler_stop(&my_profiler.profiler);
   printf("profile ok\n");

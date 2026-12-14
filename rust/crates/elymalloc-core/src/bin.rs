@@ -125,12 +125,15 @@ pub fn bin_size(bin: usize) -> usize {
     }
 }
 
-/// Block size that will actually be used for a request of `size` (includes padding).
+/// Largest usable user size in the size class used for a request of `size`.
+/// Allocating `good_size(n)` lands in the same block size class as `n`
+/// (`mi_allocated_size(malloc(g)) == mi_allocated_size(malloc(n))` and
+/// `mi_usable_size(malloc(g)) == g`).
 #[inline]
 pub fn good_size(size: usize) -> usize {
-    let size = if size == 0 { crate::PTR_SIZE } else { size };
-    let need = size.saturating_add(crate::PADDING_SIZE);
-    if need > LARGE_MAX_OBJ_SIZE {
+    let req = if size == 0 { crate::PTR_SIZE } else { size };
+    let need = req.saturating_add(crate::PADDING_SIZE);
+    let block = if need > LARGE_MAX_OBJ_SIZE {
         crate::align_up(need, crate::os::page_size())
     } else {
         let bin = bin_for_size(need);
@@ -139,7 +142,8 @@ pub fn good_size(size: usize) -> usize {
         } else {
             bin_size(bin)
         }
-    }
+    };
+    block.saturating_sub(crate::PADDING_SIZE)
 }
 
 /// Small objects go in 64 KiB pages, medium in 512 KiB, large in 4 MiB.

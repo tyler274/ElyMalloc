@@ -98,6 +98,9 @@ pub unsafe fn malloc(size: usize) -> *mut u8 {
         os::enomem();
         return ptr::null_mut();
     }
+    if tls::is_thread_done() {
+        return heap::done_malloc(size);
+    }
     let h = heap();
     if h.is_null() {
         return bootstrap_alloc(size);
@@ -135,8 +138,8 @@ pub unsafe fn calloc(count: usize, size: usize) -> *mut u8 {
 }
 
 /// `realloc`: null `p` is `malloc`; `newsize == 0` frees and returns `malloc(0)`.
-/// In-place if the existing block already fits (including unused size-class
-/// or huge-page slack). `usable_size` stays the last requested size.
+/// In-place if the existing block belongs to the current default heap, fits,
+/// and does not waste more than 1/8th (or ≥ 1/2 for a huge singleton page).
 pub unsafe fn realloc(p: *mut u8, newsize: usize) -> *mut u8 {
     if p.is_null() {
         return malloc(newsize);
@@ -145,12 +148,23 @@ pub unsafe fn realloc(p: *mut u8, newsize: usize) -> *mut u8 {
         free(p);
         return malloc(0);
     }
+    crate::init();
+    let page = page_map::get(p);
     let usable = usable_size(p as *const u8);
-    if usable >= newsize {
-        return p;
-    }
-    if page::try_realloc_in_place(p, newsize) {
-        return p;
+    let cur_heap = if tls::is_thread_done() {
+        heap::heap_main()
+    } else {
+        heap::theap_get_heap(tls::default_theap())
+    };
+    let same_heap = heap::heap_of(p as *const u8) == cur_heap;
+    if same_heap && !page.is_null() && (*page).magic == PAGE_MAGIC {
+        if page::realloc_is_in_place(page, usable, newsize) {
+            page::shrink_in_place(page, p, newsize, usable);
+            return p;
+        }
+        if newsize > usable && page::try_realloc_in_place(p, newsize) {
+            return p;
+        }
     }
     let q = malloc(newsize);
     if q.is_null() {
@@ -290,6 +304,21 @@ pub fn usable_size(p: *const u8) -> usize {
     }
 }
 
+/// Allocated block size (`mi_allocated_size`).
+pub fn allocated_size(p: *const u8) -> usize {
+    unsafe {
+        if p.is_null() {
+            return 0;
+        }
+        crate::init();
+        let page = page_map::get(p);
+        if page.is_null() || (*page).magic != PAGE_MAGIC {
+            return 0;
+        }
+        page::allocated_size(page, p)
+    }
+}
+
 /// Size class that would be used for `size` (`mi_good_size`).
 pub fn good_size(size: usize) -> usize {
     crate::init();
@@ -311,6 +340,9 @@ pub unsafe fn malloc_aligned(size: usize, align: usize) -> *mut u8 {
     if !crate::layout::max_alloc_ok(size) {
         os::enomem();
         return ptr::null_mut();
+    }
+    if tls::is_thread_done() {
+        return heap::done_malloc_aligned(size, align);
     }
     let h = heap();
     if h.is_null() {
@@ -377,13 +409,24 @@ pub unsafe fn reallocarray(p: *mut u8, count: usize, size: usize) -> *mut u8 {
 }
 
 /// `reallocarr`: writes the new pointer back through `p`.
+/// Zero count or size frees `*p` and sets `*p = NULL`; overflow returns `EOVERFLOW`
+/// leaving `*p` untouched (NetBSD / mimalloc v3.7.2).
 pub unsafe fn reallocarr(p: *mut *mut u8, count: usize, size: usize) -> i32 {
     if p.is_null() {
         os::einval();
         return os::EINVAL;
     }
-    let q = reallocarray(*p, count, size);
-    if q.is_null() && (count != 0 && size != 0) {
+    if count == 0 || size == 0 {
+        free(*p);
+        *p = ptr::null_mut();
+        return 0;
+    }
+    let Some(total) = count.checked_mul(size) else {
+        os::set_errno(os::EOVERFLOW);
+        return os::EOVERFLOW;
+    };
+    let q = realloc(*p, total);
+    if q.is_null() {
         return os::ENOMEM;
     }
     *p = q;
@@ -458,7 +501,10 @@ pub unsafe fn free_size(p: *mut u8, size: usize) {
         free(p);
         return;
     }
-    if !guarded && size <= SMALL_SIZE_MAX && (*page).block_size > good_size(SMALL_SIZE_MAX) {
+    if !guarded
+        && size <= SMALL_SIZE_MAX
+        && (*page).block_size > good_size(SMALL_SIZE_MAX).saturating_add(crate::PADDING_SIZE)
+    {
         os::einval();
         free(p);
         return;
@@ -489,6 +535,9 @@ pub unsafe fn malloc_aligned_at(size: usize, align: usize, offset: usize) -> *mu
     if offset % align == 0 {
         return malloc_aligned(size, align);
     }
+    if tls::is_thread_done() {
+        return heap::done_malloc_aligned_at(size, align, offset);
+    }
     let h = heap();
     if h.is_null() {
         return ptr::null_mut();
@@ -496,40 +545,128 @@ pub unsafe fn malloc_aligned_at(size: usize, align: usize, offset: usize) -> *mu
     heap::theap_malloc_aligned_at(h, size, align, offset)
 }
 
-/// Zeroing realloc (`mi_rezalloc`).
-pub unsafe fn rezalloc(p: *mut u8, newsize: usize) -> *mut u8 {
+/// Zeroing realloc with explicit `oldsize` (`mi_rezalloc_sized`): copies
+/// `min(oldsize, usable, newsize)` bytes and zeros `[copy..new_usable)`.
+pub unsafe fn rezalloc_sized(p: *mut u8, oldsize: usize, newsize: usize) -> *mut u8 {
     if p.is_null() {
         return calloc(1, newsize);
     }
-    let old = usable_size(p as *const u8);
-    if old >= newsize {
-        return p;
-    }
-    let q = realloc(p, newsize);
-    if !q.is_null() && newsize > old {
-        mem::fill(q.add(old), 0, newsize - old);
-    }
-    q
-}
-
-pub unsafe fn rezalloc_aligned(p: *mut u8, newsize: usize, align: usize) -> *mut u8 {
-    if p.is_null() {
-        let q = malloc_aligned(newsize, align);
-        if !q.is_null() {
-            mem::fill(q, 0, newsize);
+    let usable = usable_size(p as *const u8);
+    let old = oldsize.min(usable);
+    let page = page_map::get(p);
+    let cur_heap = if tls::is_thread_done() {
+        heap::heap_main()
+    } else {
+        heap::theap_get_heap(tls::default_theap())
+    };
+    let same_heap = heap::heap_of(p as *const u8) == cur_heap;
+    if same_heap && !page.is_null() && (*page).magic == PAGE_MAGIC {
+        if page::realloc_is_in_place(page, usable, newsize) {
+            if newsize > old && usable > old {
+                mem::fill(p.add(old), 0, usable - old);
+            }
+            page::shrink_in_place(page, p, newsize, usable);
+            return p;
         }
-        return q;
+        if newsize > usable && page::try_realloc_in_place(p, newsize) {
+            let new_usable = usable_size(p as *const u8);
+            if new_usable > old {
+                mem::fill(p.add(old), 0, new_usable - old);
+            }
+            return p;
+        }
     }
-    let old = usable_size(p as *const u8);
-    if old >= newsize && ptrx::addr_mut(p) % align == 0 {
-        return p;
-    }
-    let q = malloc_aligned(newsize, align);
+    let q = malloc(newsize);
     if q.is_null() {
         return ptr::null_mut();
     }
-    mem::fill(q, 0, newsize);
-    mem::copy(q, p, old.min(newsize));
+    let copy_size = old.min(newsize);
+    if copy_size != 0 {
+        mem::copy(q, p, copy_size);
+    }
+    let new_usable = usable_size(q as *const u8);
+    if new_usable > copy_size {
+        mem::fill(q.add(copy_size), 0, new_usable - copy_size);
+    }
+    free(p);
+    q
+}
+
+/// Zeroing realloc (`mi_rezalloc`, deprecated compat signature).
+pub unsafe fn rezalloc(p: *mut u8, newsize: usize) -> *mut u8 {
+    rezalloc_sized(p, usize::MAX, newsize)
+}
+
+/// Aligned zeroing realloc with explicit `oldsize` (`mi_rezalloc_aligned_sized`).
+pub unsafe fn rezalloc_aligned_sized(
+    p: *mut u8,
+    oldsize: usize,
+    newsize: usize,
+    align: usize,
+) -> *mut u8 {
+    rezalloc_aligned_at_sized(p, oldsize, newsize, align, 0)
+}
+
+pub unsafe fn rezalloc_aligned(p: *mut u8, newsize: usize, align: usize) -> *mut u8 {
+    rezalloc_aligned_at_sized(p, usize::MAX, newsize, align, 0)
+}
+
+pub unsafe fn rezalloc_aligned_at_sized(
+    p: *mut u8,
+    oldsize: usize,
+    newsize: usize,
+    align: usize,
+    offset: usize,
+) -> *mut u8 {
+    if align == 0 || !align.is_power_of_two() {
+        os::einval();
+        return ptr::null_mut();
+    }
+    if p.is_null() {
+        let q = malloc_aligned_at(newsize, align, offset);
+        if !q.is_null() {
+            let u = usable_size(q as *const u8);
+            if u != 0 {
+                mem::fill(q, 0, u);
+            }
+        }
+        return q;
+    }
+    let usable = usable_size(p as *const u8);
+    let old = oldsize.min(usable);
+    let aligned_ok = if offset % align == 0 {
+        ptrx::addr_mut(p) % align == 0
+    } else {
+        ptrx::addr_mut(p).wrapping_add(offset) % align == 0
+    };
+    let page = page_map::get(p);
+    let cur_heap = if tls::is_thread_done() {
+        heap::heap_main()
+    } else {
+        heap::theap_get_heap(tls::default_theap())
+    };
+    let same_heap = heap::heap_of(p as *const u8) == cur_heap;
+    if same_heap && aligned_ok && !page.is_null() && (*page).magic == PAGE_MAGIC {
+        if page::realloc_is_in_place(page, usable, newsize) {
+            if newsize > old && usable > old {
+                mem::fill(p.add(old), 0, usable - old);
+            }
+            page::shrink_in_place(page, p, newsize, usable);
+            return p;
+        }
+    }
+    let q = malloc_aligned_at(newsize, align, offset);
+    if q.is_null() {
+        return ptr::null_mut();
+    }
+    let copy_size = old.min(newsize);
+    if copy_size != 0 {
+        mem::copy(q, p, copy_size);
+    }
+    let new_usable = usable_size(q as *const u8);
+    if new_usable > copy_size {
+        mem::fill(q.add(copy_size), 0, new_usable - copy_size);
+    }
     free(p);
     q
 }
@@ -540,43 +677,71 @@ pub unsafe fn rezalloc_aligned_at(
     align: usize,
     offset: usize,
 ) -> *mut u8 {
+    rezalloc_aligned_at_sized(p, usize::MAX, newsize, align, offset)
+}
+
+/// `mi_uzalloc`: like zalloc, also writes the usable size if non-null.
+pub unsafe fn uzalloc(size: usize, block_size: *mut usize) -> *mut u8 {
+    let p = calloc(1, size);
+    if !p.is_null() && !block_size.is_null() {
+        *block_size = usable_size(p as *const u8);
+    }
+    p
+}
+
+/// `mi_umalloc`: like malloc, also writes the usable size if non-null.
+pub unsafe fn umalloc(size: usize, block_size: *mut usize) -> *mut u8 {
+    let p = malloc(size);
+    if !p.is_null() && !block_size.is_null() {
+        *block_size = usable_size(p as *const u8);
+    }
+    p
+}
+
+/// `mi_realloc_aligned`: aligned realloc honoring shrink heuristic, heap
+/// ownership, and realignment from offset-allocated pointers.
+pub unsafe fn realloc_aligned(p: *mut u8, newsize: usize, align: usize) -> *mut u8 {
+    let align = if align == 0 { 16 } else { align };
+    if !align.is_power_of_two() {
+        os::einval();
+        return ptr::null_mut();
+    }
     if p.is_null() {
-        let q = malloc_aligned_at(newsize, align, offset);
-        if !q.is_null() {
-            mem::fill(q, 0, newsize);
-        }
-        return q;
+        return malloc_aligned(newsize, align);
     }
-    let old = usable_size(p as *const u8);
-    let aligned_ok = if offset % align == 0 {
-        ptrx::addr_mut(p) % align == 0
+    if newsize == 0 {
+        free(p);
+        return malloc_aligned(0, align);
+    }
+    crate::init();
+    let page = page_map::get(p);
+    let usable = usable_size(p as *const u8);
+    let cur_heap = if tls::is_thread_done() {
+        heap::heap_main()
     } else {
-        ptrx::addr_mut(p).wrapping_add(offset) % align == 0
+        heap::theap_get_heap(tls::default_theap())
     };
-    if old >= newsize && aligned_ok {
-        return p;
+    let same_heap = heap::heap_of(p as *const u8) == cur_heap;
+    let aligned_ok = ptrx::addr_mut(p) % align == 0;
+    if same_heap && aligned_ok && !page.is_null() && (*page).magic == PAGE_MAGIC {
+        if page::realloc_is_in_place(page, usable, newsize) {
+            page::shrink_in_place(page, p, newsize, usable);
+            return p;
+        }
+        if newsize > usable && page::try_realloc_in_place(p, newsize) {
+            return p;
+        }
     }
-    let q = malloc_aligned_at(newsize, align, offset);
+    let q = malloc_aligned(newsize, align);
     if q.is_null() {
         return ptr::null_mut();
     }
-    mem::fill(q, 0, newsize);
-    mem::copy(q, p, old.min(newsize));
+    let n = usable.min(newsize);
+    if n != 0 {
+        mem::copy(q, p, n);
+    }
     free(p);
     q
-}
-
-/// `mi_umalloc`: like malloc, also writes the usable size.
-pub unsafe fn umalloc(size: usize, block_size: *mut usize) -> *mut u8 {
-    let p = malloc(size);
-    if !block_size.is_null() {
-        *block_size = if p.is_null() {
-            0
-        } else {
-            usable_size(p as *const u8)
-        };
-    }
-    p
 }
 
 /// `mi_urealloc`: reports previous and new usable sizes.
@@ -611,11 +776,64 @@ pub unsafe fn urealloc(p: *mut u8, newsize: usize, pre: *mut usize, post: *mut u
         }
         return ptr::null_mut();
     }
-    let old = (*page).block_size;
+    let old = page::usable_size(page, p);
     if !pre.is_null() {
         *pre = old;
     }
     let q = realloc(p, newsize);
+    if !post.is_null() {
+        *post = if q.is_null() {
+            0
+        } else {
+            usable_size(q as *const u8)
+        };
+    }
+    q
+}
+
+/// `mi_urealloc_aligned`: aligned realloc reporting previous and new usable sizes.
+pub unsafe fn urealloc_aligned(
+    p: *mut u8,
+    newsize: usize,
+    align: usize,
+    pre: *mut usize,
+    post: *mut usize,
+) -> *mut u8 {
+    if p.is_null() {
+        let q = malloc_aligned(newsize, align);
+        let sz = if q.is_null() {
+            0
+        } else {
+            usable_size(q as *const u8)
+        };
+        if !pre.is_null() {
+            *pre = 0;
+        }
+        if !post.is_null() {
+            *post = sz;
+        }
+        return q;
+    }
+    crate::init();
+    let page = page_map::get(p);
+    if page.is_null()
+        || (*page).magic != PAGE_MAGIC
+        || (!(*page).is_guarded() && !page::is_block_start(page, p))
+        || ((*page).is_guarded() && !page::contains(page, p))
+    {
+        if !pre.is_null() {
+            *pre = 0;
+        }
+        if !post.is_null() {
+            *post = 0;
+        }
+        return ptr::null_mut();
+    }
+    let old = page::usable_size(page, p);
+    if !pre.is_null() {
+        *pre = old;
+    }
+    let q = realloc_aligned(p, newsize, align);
     if !post.is_null() {
         *post = if q.is_null() {
             0

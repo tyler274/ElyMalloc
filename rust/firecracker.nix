@@ -70,7 +70,7 @@ let
 
   harness = rustPlatform.buildRustPackage {
     pname = "elymalloc-harness";
-    version = "3.5.3";
+    version = "3.7.2";
     src = lib.fileset.toSource {
       root = ./.;
       fileset = lib.fileset.unions [

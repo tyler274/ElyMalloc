@@ -36,7 +36,7 @@ in
 # Installed libs keep the C mimalloc ABI (`libmimalloc.so.3`, `mi_*`).
 rustPlatform.buildRustPackage {
   pname = "elymalloc";
-  version = "3.5.3";
+  version = "3.7.2";
 
   # Cargo workspace only. `src = ./.` would include gitignored `target/` when
   # a consumer uses `path:` (that input type copies the working tree, ~4GiB).
@@ -294,7 +294,7 @@ includedir=''${prefix}/include
 
 Name: mimalloc
 Description: ElyMalloc (pure-Rust drop-in for mimalloc)
-Version: 3.5.3
+Version: 3.7.2
 Libs: -L''${libdir} -lmimalloc-secure
 Cflags: -I''${includedir}
 EOF
