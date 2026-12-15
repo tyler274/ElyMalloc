@@ -8,6 +8,7 @@ description = "ElyMalloc no_std core (drop-in for mimalloc v3.7.2; always-on MI_
 [features]
 default = []
 debug-fill = []
+uefi = []
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

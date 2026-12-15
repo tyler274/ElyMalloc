@@ -11,6 +11,8 @@
 
 pub mod freestanding;
 pub mod platform;
+#[cfg(feature = "uefi")]
+pub mod uefi;
 
 #[cfg(kani)]
 mod kani;
@@ -51,7 +53,15 @@ pub type HostPlatform = unix::UnixPlatform;
 pub type HostPlatform = windows::WindowsPlatform;
 #[cfg(all(not(kani), target_arch = "wasm32"))]
 pub type HostPlatform = wasm::WasmPlatform;
-#[cfg(all(not(kani), not(unix), not(windows), not(target_arch = "wasm32")))]
+#[cfg(all(not(kani), feature = "uefi", target_os = "uefi"))]
+pub type HostPlatform = uefi::UefiPlatform;
+#[cfg(all(
+    not(kani),
+    not(unix),
+    not(windows),
+    not(target_arch = "wasm32"),
+    not(all(feature = "uefi", target_os = "uefi"))
+))]
 pub type HostPlatform = freestanding::FreestandingPlatform;
 
 /// Active host [`BackingMemory`] provider.

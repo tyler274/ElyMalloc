@@ -59,7 +59,8 @@ impl<T> SyncCell<T> {
 /// - `page_size()` must return a non-zero power of two `>= MIN_PAGE_SIZE`.
 /// - `alloc_anon` and `alloc_aligned` must return null on failure or a valid,
 ///   non-overlapping, page-aligned allocation of at least `size` bytes with
-///   valid provenance for `[ptr, ptr + size)`.
+///   valid provenance for `[ptr, ptr + size)`. Committed read-write mappings
+///   must be zero-initialized (matching `mmap(MAP_ANONYMOUS)` / `VirtualAlloc`).
 /// - `alloc_aligned` must honor `align` (power of two).
 /// - `free_pages`, `protect`, `unprotect`, `commit`, `decommit`, `reset`, and
 ///   `reuse` must be safe to call on ranges obtained from this provider.
