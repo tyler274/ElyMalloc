@@ -368,6 +368,17 @@ pub struct EntropySample {
     pub attempts: u32,
 }
 
+/// Hint the CPU between hardware-entropy retry iterations.
+///
+/// Under Kani (`cfg(kani)`), `core::hint::spin_loop()` lowers to
+/// `llvm.x86.sse2.pause`, which CBMC/Kani rejects as an unsupported intrinsic,
+/// so the hint is elided during formal verification.
+#[inline]
+fn retry_pause() {
+    #[cfg(not(kani))]
+    core::hint::spin_loop();
+}
+
 /// Bounded hardware-entropy selector: tries `RDSEED` up to
 /// [`RDSEED_MAX_RETRIES`], then `RDRAND` up to [`RDRAND_MAX_RETRIES`], then
 /// deterministically falls back to `fallback()` (e.g. `RDTSC` / PRNG).
@@ -391,7 +402,7 @@ pub fn sample_entropy_with(
                     attempts,
                 };
             }
-            core::hint::spin_loop();
+            retry_pause();
             i += 1;
         }
     }
@@ -406,7 +417,7 @@ pub fn sample_entropy_with(
                     attempts,
                 };
             }
-            core::hint::spin_loop();
+            retry_pause();
             i += 1;
         }
     }
