@@ -1,16 +1,69 @@
-//! OS memory primitives behind a small safe API.
+//! OS and freestanding platform primitives behind zero-overhead `no_std` traits.
 //!
-//! `elymalloc-core` is `no_std` and must not call `std` (it allocates). `unsafe`
-//! stays in the backend (`mmap` / `VirtualAlloc` / `memory.grow`). Callers use
-//! [`Mapping`], [`thread_id`], [`protect`], and [`purge`].
+//! `elymalloc-core` is `no_std` and must not call `std` (it allocates).
+//! Target-specific backends (`linux`, `macos`, `unix`, `windows`, `wasm`,
+//! `kani`, `freestanding`) implement [`BackingMemory`], [`PlatformTls`], and
+//! [`Platform`]. Callers use [`Mapping`], [`TlsSlot`], [`thread_id`],
+//! [`protect`], and [`purge`] with static monomorphized dispatch.
 //!
 //! Wrappers must not allocate (no libc malloc). Alignment over-maps then
 //! trims lead/trail on Unix. Guard pages use `PROT_NONE` / `PAGE_NOACCESS`.
 
-use core::ptr::NonNull;
+pub mod freestanding;
+pub mod platform;
+
+#[cfg(kani)]
+mod kani;
+#[cfg(all(target_os = "linux", not(kani)))]
+mod linux;
+#[cfg(all(target_os = "macos", not(kani)))]
+mod macos;
+#[cfg(all(any(unix, windows), not(kani)))]
+mod tls_slot;
+#[cfg(all(unix, not(kani)))]
+mod unix;
+#[cfg(all(target_arch = "wasm32", not(kani)))]
+mod wasm;
+#[cfg(all(windows, not(kani)))]
+mod windows;
+
+pub use platform::{
+    BackingMemory, MappedRegion, Platform, PlatformTlsSlot, HUGE_OS_PAGE_SIZE, LARGE_OS_PAGE_SIZE,
+    PROT_NONE, PROT_READ, PROT_WRITE,
+};
+
+#[cfg(kani)]
+pub use kani::{backing_base, region_prot, set_va_bits, switch_thread, thread_exit};
+
+use core::ffi::c_char;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-/// POSIX `ENOMEM` (same number on Linux, Darwin, and in our wasm errno cell).
+/// Active host [`Platform`] selected at compile time for the current target.
+#[cfg(kani)]
+pub type HostPlatform = kani::KaniPlatform;
+#[cfg(all(not(kani), target_os = "linux"))]
+pub type HostPlatform = linux::LinuxPlatform;
+#[cfg(all(not(kani), target_os = "macos"))]
+pub type HostPlatform = macos::MacosPlatform;
+#[cfg(all(not(kani), unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub type HostPlatform = unix::UnixPlatform;
+#[cfg(all(not(kani), windows))]
+pub type HostPlatform = windows::WindowsPlatform;
+#[cfg(all(not(kani), target_arch = "wasm32"))]
+pub type HostPlatform = wasm::WasmPlatform;
+#[cfg(all(not(kani), not(unix), not(windows), not(target_arch = "wasm32")))]
+pub type HostPlatform = freestanding::FreestandingPlatform;
+
+/// Active host [`BackingMemory`] provider.
+pub type HostMemory = <HostPlatform as Platform>::Memory;
+/// Active host [`PlatformTls`](platform::PlatformTls) slot implementation.
+pub type HostTls = <HostPlatform as Platform>::Tls;
+/// Owned anonymous mapping backed by [`HostMemory`].
+pub type Mapping = MappedRegion<HostMemory>;
+/// Process-wide TLS slot backed by [`HostTls`].
+pub type TlsSlot = PlatformTlsSlot<HostTls>;
+
+/// POSIX `ENOMEM` (same number on Linux, Darwin, Windows CRT, wasm, freestanding).
 pub const ENOMEM: i32 = 12;
 pub const EINVAL: i32 = 22;
 /// Linux `EAGAIN` is 11; Darwin/BSD use 35. Match `<errno.h>` so C tests and
@@ -29,9 +82,8 @@ pub const ENOSYS: i32 = libc::ENOSYS;
 #[cfg(not(unix))]
 pub const ENOSYS: i32 = 40;
 
-pub const PROT_NONE: i32 = 0;
-pub const PROT_READ: i32 = 1;
-pub const PROT_WRITE: i32 = 2;
+/// Backend-specific flag for uncommitted arena reservations (`MAP_NORESERVE` on Linux, `0` elsewhere).
+pub const MAP_NORESERVE: i32 = HostMemory::MAP_NORESERVE_FLAG;
 
 static RNG: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
 
@@ -51,6 +103,161 @@ pub fn random_u64() -> u64 {
 
 pub(crate) fn mix_rng(mix: u64) {
     RNG.fetch_xor(mix, Ordering::Relaxed);
+}
+
+#[inline]
+pub fn init() {
+    HostPlatform::init();
+}
+
+#[inline]
+pub fn page_size() -> usize {
+    HostMemory::page_size()
+}
+
+#[inline]
+#[allow(dead_code)]
+pub fn va_bits() -> usize {
+    HostMemory::va_bits()
+}
+
+#[inline]
+pub fn thread_id() -> u32 {
+    HostPlatform::thread_id()
+}
+
+#[inline]
+pub fn gettid() -> u32 {
+    HostPlatform::thread_id()
+}
+
+#[inline]
+pub fn yield_now() {
+    HostPlatform::yield_now();
+}
+
+#[inline]
+pub fn abort() -> ! {
+    HostPlatform::abort()
+}
+
+#[inline]
+pub fn now_ms() -> u64 {
+    HostPlatform::now_ms()
+}
+
+#[inline]
+pub fn set_errno(err: i32) {
+    HostPlatform::set_errno(err);
+}
+
+#[inline]
+pub fn is_elevated() -> bool {
+    HostPlatform::is_elevated()
+}
+
+#[inline]
+pub unsafe fn with_env(key_nul: &[u8], f: impl FnOnce(&[u8])) {
+    HostPlatform::with_env(key_nul, f);
+}
+
+#[inline]
+pub unsafe fn realpath(
+    fname: *const c_char,
+    resolved: *mut c_char,
+    buf: &mut [c_char],
+) -> Option<*mut c_char> {
+    HostPlatform::realpath(fname, resolved, buf)
+}
+
+#[inline]
+#[allow(dead_code)]
+pub fn fork_lock() {
+    HostPlatform::fork_lock();
+}
+
+#[inline]
+#[allow(dead_code)]
+pub unsafe fn force_unlock() {
+    HostPlatform::force_unlock();
+}
+
+#[inline]
+pub fn register_atfork(
+    prepare: unsafe extern "C" fn(),
+    parent: unsafe extern "C" fn(),
+    child: unsafe extern "C" fn(),
+) {
+    HostPlatform::register_atfork(prepare, parent, child);
+}
+
+#[inline]
+#[allow(dead_code)]
+pub unsafe fn mmap_anon(size: usize) -> *mut u8 {
+    HostMemory::alloc_anon(size)
+}
+
+#[inline]
+#[allow(dead_code)]
+pub unsafe fn mmap_aligned(size: usize, align: usize) -> *mut u8 {
+    HostMemory::alloc_aligned(size, align, PROT_READ | PROT_WRITE, 0)
+}
+
+#[inline]
+#[allow(dead_code)]
+pub unsafe fn mmap_aligned_prot(size: usize, align: usize, prot: i32, extra_flags: i32) -> *mut u8 {
+    HostMemory::alloc_aligned(size, align, prot, extra_flags)
+}
+
+#[inline]
+pub unsafe fn munmap(p: *mut u8, size: usize) {
+    HostMemory::free_pages(p, size, true);
+}
+
+#[inline]
+#[allow(dead_code)]
+pub unsafe fn munmap_ex(p: *mut u8, size: usize, committed: bool) {
+    HostMemory::free_pages(p, size, committed);
+}
+
+#[inline]
+pub unsafe fn protect(p: *mut u8, size: usize) -> bool {
+    HostMemory::protect(p, size)
+}
+
+#[inline]
+pub unsafe fn unprotect(p: *mut u8, size: usize) -> bool {
+    HostMemory::unprotect(p, size)
+}
+
+#[inline]
+pub unsafe fn commit(p: *mut u8, size: usize) -> bool {
+    HostMemory::commit(p, size)
+}
+
+#[inline]
+pub unsafe fn reuse(p: *mut u8, size: usize) {
+    HostMemory::reuse(p, size);
+}
+
+#[inline]
+pub unsafe fn mmap_large(size: usize, huge_1g: bool, large_only: bool) -> *mut u8 {
+    HostMemory::alloc_large(size, huge_1g, large_only)
+}
+
+#[inline]
+pub unsafe fn advise_hugepage(p: *mut u8, size: usize) -> bool {
+    HostMemory::advise_hugepage(p, size)
+}
+
+#[inline]
+pub unsafe fn bind_numa_preferred(p: *mut u8, size: usize, node: i32) -> bool {
+    HostMemory::bind_numa_preferred(p, size, node)
+}
+
+#[inline]
+pub fn numa_node_count() -> usize {
+    HostMemory::numa_node_count()
 }
 
 pub fn enomem() {
@@ -79,86 +286,8 @@ pub fn efault() -> ! {
     abort();
 }
 
-/// Owned anonymous mapping. `Drop` unmaps unless [`Mapping::leak`] hands the
-/// region to the page map / a page.
-///
-/// Under `cfg(kani)` the backend is a region table over a static buffer
-/// (not kernel `mmap`); production is `mmap` / `VirtualAlloc` / `memory.grow`.
-/// Proved: `mmap_anon_aligned_and_size`, `mapping_leak_stays_mapped`,
-/// `munmap_then_remap_reuses`, `protect_none_then_unprotect`.
-pub struct Mapping {
-    ptr: NonNull<u8>,
-    len: usize,
-    committed: bool,
-    leaked: bool,
-}
-
-impl Mapping {
-    /// Reserve+commit `size` bytes (rounded up by the backend).
-    pub fn anon(size: usize) -> Option<Self> {
-        if size == 0 {
-            return None;
-        }
-        let p = unsafe { mmap_anon(size) };
-        NonNull::new(p).map(|ptr| Self {
-            ptr,
-            len: size,
-            committed: true,
-            leaked: false,
-        })
-    }
-
-    /// `size` bytes aligned to `align` (both powers of two / page multiples).
-    pub fn aligned(size: usize, align: usize) -> Option<Self> {
-        if size == 0 || align == 0 {
-            return None;
-        }
-        let p = unsafe { mmap_aligned(size, align) };
-        NonNull::new(p).map(|ptr| Self {
-            ptr,
-            len: size,
-            committed: true,
-            leaked: false,
-        })
-    }
-
-    /// Aligned map with explicit `prot` / extra mmap flags (arena reserve).
-    pub fn aligned_prot(size: usize, align: usize, prot: i32, extra_flags: i32) -> Option<Self> {
-        if size == 0 || align == 0 {
-            return None;
-        }
-        let p = unsafe { mmap_aligned_prot(size, align, prot, extra_flags) };
-        NonNull::new(p).map(|ptr| Self {
-            ptr,
-            len: size,
-            committed: (prot & (PROT_READ | PROT_WRITE)) != 0,
-            leaked: false,
-        })
-    }
-
-    #[inline]
-    pub fn as_ptr(&self) -> *mut u8 {
-        self.ptr.as_ptr()
-    }
-
-    /// Transfer ownership to the page map. The caller must later [`unmap`].
-    pub fn leak(mut self) -> *mut u8 {
-        self.leaked = true;
-        self.ptr.as_ptr()
-    }
-}
-
-impl Drop for Mapping {
-    fn drop(&mut self) {
-        if !self.leaked {
-            unsafe {
-                munmap_ex(self.ptr.as_ptr(), self.len, self.committed);
-            }
-        }
-    }
-}
-
 /// Page-align conservatively *inside* `[p, p+size)` (C `mi_os_page_align_area_conservative`).
+/// Preserves strict provenance of `p` via [`pointer::with_addr`].
 fn align_inside(p: *mut u8, size: usize) -> Option<(*mut u8, usize)> {
     if p.is_null() || size == 0 {
         return None;
@@ -167,12 +296,13 @@ fn align_inside(p: *mut u8, size: usize) -> Option<(*mut u8, usize)> {
     if os == 0 {
         return None;
     }
-    let start = crate::align_up(p as usize, os);
-    let end = (p as usize).saturating_add(size) & !(os - 1);
+    let addr = p.addr();
+    let start = crate::align_up(addr, os);
+    let end = addr.saturating_add(size) & !(os - 1);
     if end <= start {
         return None;
     }
-    Some((start as *mut u8, end - start))
+    Some((p.with_addr(start), end - start))
 }
 
 /// C `_mi_os_purge`: decommit (`purge_decommits=1`, `MADV_DONTNEED`) or reset
@@ -189,10 +319,10 @@ pub unsafe fn purge(p: *mut u8, size: usize) -> bool {
     let Some((start, csize)) = align_inside(p, size) else {
         return false;
     };
+    crate::stats::purge(csize);
     if crate::options::is_enabled(crate::options::OPTION_PURGE_DECOMMITS) {
-        madvise_dontneed(start, csize);
+        HostMemory::decommit(start, csize);
     } else {
-        crate::stats::purge(csize);
         reset(start, csize);
     }
     true
@@ -204,7 +334,7 @@ pub unsafe fn reset(p: *mut u8, size: usize) -> bool {
         return false;
     };
     crate::stats::reset_add(csize);
-    madvise_free(start, csize);
+    HostMemory::reset(start, csize);
     true
 }
 
@@ -236,7 +366,7 @@ pub enum PurgeStep {
 }
 
 /// Delayed-purge decision (C arena `purge_expire`). `expire == 0` means not
-/// scheduled. `now == 0` means the backend has no clock (wasm), so purge now.
+/// scheduled. `now == 0` means the backend has no clock (wasm/freestanding), so purge now.
 pub fn purge_step(expire: u64, now: u64, delay_ms: i64, force: bool) -> PurgeStep {
     if delay_ms < 0 {
         PurgeStep::Never
@@ -257,7 +387,7 @@ pub fn min_purge_size() -> usize {
     let explicit = crate::options::get_size(crate::options::OPTION_MINIMAL_PURGE_SIZE);
     if explicit != 0 {
         crate::align_up(explicit, page_size())
-    } else if cfg!(target_os = "linux")
+    } else if HostPlatform::DEFAULT_ALLOW_THP == 2
         && crate::options::get(crate::options::OPTION_ALLOW_THP) == 2
     {
         LARGE_OS_PAGE_SIZE
@@ -265,66 +395,3 @@ pub fn min_purge_size() -> usize {
         page_size()
     }
 }
-
-/// Large (2 MiB) OS page (C `MI_UNIX_LARGE_PAGE_SIZE`).
-pub const LARGE_OS_PAGE_SIZE: usize = 2 * 1024 * 1024;
-/// Huge (1 GiB) OS page (C `MI_HUGE_OS_PAGE_SIZE`).
-pub const HUGE_OS_PAGE_SIZE: usize = 1024 * 1024 * 1024;
-
-/// Backends without `MAP_HUGETLB` / NUMA binding.
-#[cfg(not(all(target_os = "linux", not(kani))))]
-mod nolarge {
-    /// No explicit large-page support: always null.
-    pub unsafe fn mmap_large(_size: usize, _huge_1g: bool, _large_only: bool) -> *mut u8 {
-        core::ptr::null_mut()
-    }
-
-    pub unsafe fn advise_hugepage(_p: *mut u8, _size: usize) -> bool {
-        false
-    }
-
-    pub unsafe fn bind_numa_preferred(_p: *mut u8, _size: usize, _node: i32) -> bool {
-        false
-    }
-
-    pub fn numa_node_count() -> usize {
-        1
-    }
-}
-#[cfg(not(all(target_os = "linux", not(kani))))]
-pub use nolarge::*;
-
-#[cfg(all(target_os = "linux", not(kani)))]
-mod linux;
-#[cfg(all(unix, not(kani)))]
-mod unix;
-#[cfg(all(target_os = "linux", not(kani)))]
-pub use linux::*;
-
-#[cfg(all(target_os = "macos", not(kani)))]
-mod macos;
-#[cfg(all(target_os = "macos", not(kani)))]
-pub use macos::*;
-
-#[cfg(all(unix, not(kani), not(any(target_os = "linux", target_os = "macos"))))]
-pub use unix::*;
-
-#[cfg(all(windows, not(kani)))]
-mod windows;
-#[cfg(all(windows, not(kani)))]
-pub use windows::*;
-
-#[cfg(all(target_arch = "wasm32", not(kani)))]
-mod wasm;
-#[cfg(all(target_arch = "wasm32", not(kani)))]
-pub use wasm::*;
-
-#[cfg(kani)]
-mod kani;
-#[cfg(kani)]
-pub use kani::*;
-
-#[cfg(all(not(target_arch = "wasm32"), not(kani)))]
-mod tls_slot;
-#[cfg(all(not(target_arch = "wasm32"), not(kani)))]
-pub use tls_slot::TlsSlot;

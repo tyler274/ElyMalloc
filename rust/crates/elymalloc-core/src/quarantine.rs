@@ -128,7 +128,6 @@ pub enum Insert<const N: usize> {
 
 const TLS_SLOTS: usize = 32;
 
-#[cfg(not(target_arch = "wasm32"))]
 mod tls_ring {
     use super::*;
     use crate::os::TlsSlot;
@@ -144,7 +143,7 @@ mod tls_ring {
         let Some(map) = crate::os::Mapping::anon(core::mem::size_of::<Ring<TLS_SLOTS>>()) else {
             return ptr::null_mut();
         };
-        let raw = map.leak() as *mut Ring<TLS_SLOTS>;
+        let raw = map.leak().cast::<Ring<TLS_SLOTS>>();
         ptr::write(raw, Ring::new());
         KEY.set_non_null(NonNull::new(raw));
         raw
@@ -157,17 +156,6 @@ mod tls_ring {
         } else {
             Some(f(&mut *r))
         }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-mod tls_ring {
-    use super::*;
-
-    static mut RING: Ring<TLS_SLOTS> = Ring::new();
-
-    pub unsafe fn with_ring<R>(f: impl FnOnce(&mut Ring<TLS_SLOTS>) -> R) -> Option<R> {
-        Some(f(&mut *ptr::addr_of_mut!(RING)))
     }
 }
 

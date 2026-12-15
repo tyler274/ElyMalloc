@@ -1,38 +1,36 @@
-//! Thread-local slot that does not allocate (pthread keys / `TlsAlloc`).
+//! Native thread-local pointer slot (`pthread_key_create` / `TlsAlloc`).
 //!
 //! Do not use `#[thread_local]` for the heap pointer: glibc TLS init mallocs.
 
+use super::platform::PlatformTls;
 use core::ffi::c_void;
-use core::ptr::{self, NonNull};
+use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 const UNSET: usize = usize::MAX;
 
-/// Process-wide TLS key. `T` is stored as a raw pointer (theap / subproc).
-///
-/// Production is `pthread_key_create` / `TlsAlloc`. Under `cfg(kani)` this is
-/// a two-thread key table; `get`/`set` are per model tid (Kani
-/// `tls_set_get_same_thread`, `tls_isolated_across_switch`,
-/// `tls_thread_exit_clears`).
-pub struct TlsSlot {
+/// OS-backed per-thread raw pointer slot (`pthread_key_t` on Unix, TLS index on Windows).
+pub struct NativeTls {
     key: AtomicUsize,
 }
 
-impl TlsSlot {
+impl NativeTls {
     pub const fn new() -> Self {
         Self {
             key: AtomicUsize::new(UNSET),
         }
     }
+}
+
+impl PlatformTls for NativeTls {
+    const UNINIT: Self = Self::new();
 
     #[inline]
-    pub fn is_ready(&self) -> bool {
+    fn is_ready(&self) -> bool {
         self.key.load(Ordering::Acquire) != UNSET
     }
 
-    /// Create the OS key once. `dtor` runs on thread exit (Unix); Windows
-    /// callers must invoke the destructor from `thread_done`.
-    pub fn ensure(&self, dtor: Option<unsafe extern "C" fn(*mut c_void)>) {
+    fn ensure(&self, dtor: Option<unsafe extern "C" fn(*mut c_void)>) {
         if self.is_ready() {
             return;
         }
@@ -40,7 +38,7 @@ impl TlsSlot {
     }
 
     #[inline]
-    pub unsafe fn get(&self) -> *mut c_void {
+    unsafe fn get(&self) -> *mut c_void {
         let k = self.key.load(Ordering::Acquire);
         if k == UNSET {
             return ptr::null_mut();
@@ -48,17 +46,8 @@ impl TlsSlot {
         get_specific(k)
     }
 
-    /// Typed get. The slot stores a raw pointer (theap / subproc / quarantine ring).
-    ///
-    /// # Safety
-    /// The value must be a valid `*mut T` or null, written with [`set_non_null`].
     #[inline]
-    pub unsafe fn get_non_null<T>(&self) -> Option<NonNull<T>> {
-        NonNull::new(self.get().cast())
-    }
-
-    #[inline]
-    pub unsafe fn set(&self, p: *mut c_void) {
+    unsafe fn set(&self, p: *mut c_void) {
         let k = self.key.load(Ordering::Acquire);
         if k == UNSET {
             return;
@@ -66,28 +55,18 @@ impl TlsSlot {
         set_specific(k, p);
     }
 
-    /// Typed set. `None` stores a null pointer.
-    ///
-    /// # Safety
-    /// Same as [`set`]: `p` must remain valid until overwritten or thread exit.
     #[inline]
-    pub unsafe fn set_non_null<T>(&self, p: Option<NonNull<T>>) {
-        self.set(p.map(|n| n.as_ptr().cast()).unwrap_or(ptr::null_mut()));
-    }
-
-    #[inline]
-    #[allow(dead_code)]
-    pub fn raw_key(&self) -> usize {
+    fn raw_key(&self) -> usize {
         self.key.load(Ordering::Acquire)
     }
 }
 
 #[cfg(unix)]
-impl TlsSlot {
+impl NativeTls {
     fn ensure_slow(&self, dtor: Option<unsafe extern "C" fn(*mut c_void)>) {
         let mut key: libc::pthread_key_t = 0;
         unsafe {
-            if libc::pthread_key_create(&mut key, dtor) != 0 {
+            if libc::pthread_key_create(&raw mut key, dtor) != 0 {
                 crate::os::abort();
             }
         }
@@ -114,7 +93,7 @@ unsafe fn set_specific(k: usize, p: *mut c_void) {
 }
 
 #[cfg(windows)]
-impl TlsSlot {
+impl NativeTls {
     fn ensure_slow(&self, _dtor: Option<unsafe extern "C" fn(*mut c_void)>) {
         unsafe {
             let idx = windows_sys::Win32::System::Threading::TlsAlloc();

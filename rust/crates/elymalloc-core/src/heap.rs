@@ -1301,7 +1301,6 @@ pub unsafe fn abandon(h: *mut ThreadHeap) {
     meta_free(h);
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 pub fn fork_lock_meta() {
     DONE_LOCK.lock_raw();
@@ -1310,7 +1309,6 @@ pub fn fork_lock_meta() {
     crate::subproc::fork_lock();
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 pub unsafe fn force_unlock_meta() {
     crate::subproc::force_unlock();
@@ -1320,7 +1318,6 @@ pub unsafe fn force_unlock_meta() {
 }
 
 /// Reset every heap lock after `fork` in the child.
-#[cfg(not(target_arch = "wasm32"))]
 #[allow(dead_code)]
 pub unsafe fn force_unlock_all() {
     force_unlock_meta();

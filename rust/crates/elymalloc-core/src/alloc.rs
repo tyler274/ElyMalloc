@@ -19,7 +19,7 @@ use crate::quarantine;
 use crate::tls;
 use crate::PTR_SIZE;
 use core::ffi::c_char;
-use core::ptr::{self, addr_of_mut};
+use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 const BOOT_SIZE: usize = 256 * 1024;
@@ -39,7 +39,7 @@ unsafe fn bootstrap_alloc(size: usize) -> *mut u8 {
             .compare_exchange_weak(pos, new_pos, Ordering::AcqRel, Ordering::Relaxed)
             .is_ok()
         {
-            return addr_of_mut!(BOOT_MEM).cast::<u8>().add(aligned);
+            return (&raw mut BOOT_MEM).cast::<u8>().add(aligned);
         }
     }
     // Bump exhausted: a dedicated anonymous map (never goes through malloc).
@@ -855,34 +855,20 @@ pub unsafe fn ufree(p: *mut u8, block_size: *mut usize) {
 
 /// `realpath` that `malloc`s the result when `resolved` is null.
 pub unsafe fn realpath(fname: *const c_char, resolved: *mut c_char) -> *mut c_char {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (fname, resolved);
+    const PATH_MAX: usize = 4096;
+    if fname.is_null() {
         os::einval();
         return ptr::null_mut();
     }
-    #[cfg(unix)]
-    {
-        const PATH_MAX: usize = 4096;
-        if fname.is_null() {
+    let mut buf = [0 as c_char; PATH_MAX];
+    match os::realpath(fname, resolved, &mut buf) {
+        Some(r) if !resolved.is_null() => r,
+        Some(r) if !r.is_null() => strdup(buf.as_ptr()),
+        Some(_) => ptr::null_mut(),
+        None => {
             os::einval();
-            return ptr::null_mut();
+            ptr::null_mut()
         }
-        if !resolved.is_null() {
-            return libc::realpath(fname, resolved);
-        }
-        let mut buf = [0 as c_char; PATH_MAX];
-        let r = libc::realpath(fname, buf.as_mut_ptr());
-        if r.is_null() {
-            return ptr::null_mut();
-        }
-        strdup(buf.as_ptr())
-    }
-    #[cfg(windows)]
-    {
-        let _ = (fname, resolved);
-        os::einval();
-        ptr::null_mut()
     }
 }
 

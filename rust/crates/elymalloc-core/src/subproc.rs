@@ -9,9 +9,7 @@ use crate::heap::{self, Heap};
 use crate::os;
 use crate::spin::SpinLock;
 use crate::stats::{self, AllocStats, Stats};
-#[cfg(not(target_arch = "wasm32"))]
-use core::ptr::NonNull;
-use core::ptr;
+use core::ptr::{self, NonNull};
 use core::sync::atomic::{AtomicPtr, Ordering};
 
 pub const SUBPROC_MAGIC: u32 = 0x4D495350; // 'MISP'
@@ -36,10 +34,7 @@ static mut META_BUMP: *mut u8 = ptr::null_mut();
 static mut META_END: *mut u8 = ptr::null_mut();
 static mut META_FREE: *mut Subproc = ptr::null_mut();
 static MAIN: AtomicPtr<Subproc> = AtomicPtr::new(ptr::null_mut());
-#[cfg(not(target_arch = "wasm32"))]
 static CURRENT_SLOT: crate::os::TlsSlot = crate::os::TlsSlot::new();
-#[cfg(target_arch = "wasm32")]
-static CURRENT: AtomicPtr<Subproc> = AtomicPtr::new(ptr::null_mut());
 const META_CHUNK: usize = 64 * 1024;
 
 unsafe fn meta_alloc() -> *mut Subproc {
@@ -99,7 +94,6 @@ pub unsafe fn main() -> SubprocId {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn ensure_key() {
     if CURRENT_SLOT.is_ready() {
         return;
@@ -117,25 +111,14 @@ fn ensure_key() {
 
 /// Subproc of this thread, or [`main`] if none was set.
 pub unsafe fn current() -> SubprocId {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        if CURRENT_SLOT.is_ready() {
-            if let Some(p) = CURRENT_SLOT.get_non_null::<Subproc>() {
-                if (*p.as_ptr()).magic == SUBPROC_MAGIC {
-                    return SubprocId { ptr: p.as_ptr() };
-                }
+    if CURRENT_SLOT.is_ready() {
+        if let Some(p) = CURRENT_SLOT.get_non_null::<Subproc>() {
+            if (*p.as_ptr()).magic == SUBPROC_MAGIC {
+                return SubprocId { ptr: p.as_ptr() };
             }
         }
-        return main();
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let p = CURRENT.load(Ordering::Acquire);
-        if !p.is_null() && (*p).magic == SUBPROC_MAGIC {
-            return SubprocId { ptr: p };
-        }
-        main()
-    }
+    main()
 }
 
 pub unsafe fn current_ptr() -> *mut Subproc {
@@ -164,22 +147,13 @@ pub unsafe fn destroy(id: SubprocId) {
     if s == MAIN.load(Ordering::Acquire) {
         return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        ensure_key();
-        let cur = CURRENT_SLOT
-            .get_non_null::<Subproc>()
-            .map(|n| n.as_ptr())
-            .unwrap_or(ptr::null_mut());
-        if cur == s {
-            CURRENT_SLOT.set_non_null::<Subproc>(None);
-        }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        if CURRENT.load(Ordering::Acquire) == s {
-            CURRENT.store(ptr::null_mut(), Ordering::Release);
-        }
+    ensure_key();
+    let cur = CURRENT_SLOT
+        .get_non_null::<Subproc>()
+        .map(|n| n.as_ptr())
+        .unwrap_or(ptr::null_mut());
+    if cur == s {
+        CURRENT_SLOT.set_non_null::<Subproc>(None);
     }
     heap::destroy_heaps_in_subproc(s);
     crate::arena::destroy_owned_in_subproc(s);
@@ -193,15 +167,8 @@ pub unsafe fn add_current_thread(id: SubprocId) {
     if s.is_null() || (*s).magic != SUBPROC_MAGIC {
         return;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        ensure_key();
-        CURRENT_SLOT.set_non_null(NonNull::new(s));
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        CURRENT.store(s, Ordering::Release);
-    }
+    ensure_key();
+    CURRENT_SLOT.set_non_null(NonNull::new(s));
 }
 
 pub fn is_valid(s: *const Subproc) -> bool {
