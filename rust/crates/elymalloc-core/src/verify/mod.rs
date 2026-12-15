@@ -8,6 +8,7 @@ mod layout;
 mod mem;
 mod os;
 mod page;
+mod platform;
 mod tls;
 
 use crate::quarantine::{Insert, Ring};

@@ -22,10 +22,14 @@ if [[ ! -f "$EFI_BIN" ]]; then
 fi
 
 QEMU="${QEMU:-$(command -v qemu-system-x86_64 || ls -1 /nix/store/*qemu*/bin/qemu-system-x86_64 2>/dev/null | head -n 1 || true)}"
-OVMF_CODE="${OVMF_CODE:-$(ls -1 /nix/store/*OVMF*-fd/FV/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd 2>/dev/null | head -n 1 || true)}"
-OVMF_VARS="${OVMF_VARS:-$(ls -1 /nix/store/*OVMF*-fd/FV/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/edk2/ovmf/OVMF_VARS.fd 2>/dev/null | head -n 1 || true)}"
+OVMF_CODE="${OVMF_CODE:-$(ls -1 /nix/store/*OVMF*-fd/FV/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd 2>/dev/null | head -n 1 || true)}"
+OVMF_VARS="${OVMF_VARS:-$(ls -1 /nix/store/*OVMF*-fd/FV/OVMF_VARS.fd /usr/share/OVMF/OVMF_VARS_4M.fd /usr/share/OVMF/OVMF_VARS.fd /usr/share/edk2/ovmf/OVMF_VARS.fd 2>/dev/null | head -n 1 || true)}"
 
 if [[ -z "$QEMU" || -z "$OVMF_CODE" || -z "$OVMF_VARS" ]]; then
+    if [[ "${UEFI_SMOKE_REQUIRE_QEMU:-0}" == "1" ]]; then
+        echo "error: qemu-system-x86_64 or OVMF firmware not found on host" >&2
+        exit 1
+    fi
     echo "SKIP: qemu-system-x86_64 or OVMF firmware not found on host" >&2
     exit 0
 fi

@@ -823,3 +823,177 @@ fn chaos_multithreaded_fork() {
         w.join().expect("mt-fork worker");
     }
 }
+
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn prop_higher_half_page_map_key_random() {
+    use crate::layout::{page_map_split, PAGE_MAP_L1_BITS, PAGE_MAP_L2_BITS};
+    use crate::SLICE_SHIFT;
+
+    const BASE: usize = 0xFFFF_8000_0000_0000;
+    const L1_LIMIT: usize = 1usize << PAGE_MAP_L1_BITS;
+    let mut rng = Rng(chaos_seed() ^ 0xA147_0001);
+
+    for _ in 0..4096 {
+        let off = (rng.next_u64() as usize) & ((1usize << 47) - 1);
+        let va = BASE.wrapping_add(off);
+        let key = va.checked_sub(BASE).unwrap_or(usize::MAX);
+        assert_eq!(key, off);
+        let (l1, _) = page_map_split(key, SLICE_SHIFT, PAGE_MAP_L2_BITS);
+        assert!(l1 < L1_LIMIT, "higher-half va={va:#x} l1={l1}");
+
+        // Lower-half foreign address must always map past L1_LIMIT.
+        let low = (rng.next_u64() as usize) & ((1usize << 47) - 1);
+        let low_key = low.checked_sub(BASE).unwrap_or(usize::MAX);
+        let (l1_low, _) = page_map_split(low_key, SLICE_SHIFT, PAGE_MAP_L2_BITS);
+        assert!(l1_low >= L1_LIMIT, "lower-half va={low:#x} l1={l1_low}");
+    }
+}
+
+#[test]
+fn prop_uefi_slice_trim_random() {
+    let mut rng = Rng(chaos_seed() ^ 0xA147_0002);
+    for _ in 0..4096 {
+        let raw_page = (rng.next_u64() & ((1u64 << 32) - 1)).max(1);
+        let raw_phys = raw_page * 4096;
+        let align_pages = [1usize, 16, 128][rng.usize(0, 2)];
+        let need_pages = [1usize, 4, 16, 128][rng.usize(0, 3)];
+        let align_bytes = (align_pages as u64) * 4096;
+        let total_pages = need_pages + (align_pages - 1);
+
+        let aligned = (raw_phys + align_bytes - 1) & !(align_bytes - 1);
+        let lead_pages = ((aligned - raw_phys) / 4096) as usize;
+        let trail_pages = (align_pages - 1) - lead_pages;
+        assert_eq!(aligned % align_bytes, 0);
+        assert_eq!(lead_pages + need_pages + trail_pages, total_pages);
+        assert!(aligned + (need_pages as u64) * 4096 <= raw_phys + (total_pages as u64) * 4096);
+    }
+}
+
+#[test]
+fn prop_static_page_pool_churn_random() {
+    use crate::os::platform::{StaticPagePool, PROT_NONE, PROT_READ, PROT_WRITE};
+
+    let pool: StaticPagePool<32, 4096> = StaticPagePool::new();
+    let mut live: Vec<(*mut u8, usize)> = Vec::new();
+    let mut rng = Rng(chaos_seed() ^ 0xA147_0003);
+
+    for _ in 0..1024 {
+        let op = rng.usize(0, 99);
+        if (op < 55 || live.is_empty()) && live.len() < 16 {
+            let pages = rng.usize(1, 6);
+            let align = if rng.usize(0, 3) == 0 { 8192 } else { 4096 };
+            let size = pages * 4096;
+            let p = pool.alloc_aligned(size, align, PROT_READ | PROT_WRITE);
+            if !p.is_null() {
+                assert_eq!(p.addr() & (align - 1), 0);
+                assert!(pool.contains(p));
+                // Check non-overlap with all live regions.
+                let start = p.addr();
+                let end = start + size;
+                for &(lp, lsz) in &live {
+                    let ls = lp.addr();
+                    let le = ls + lsz;
+                    assert!(end <= ls || start >= le, "StaticPagePool overlap");
+                }
+                live.push((p, size));
+            }
+        } else if op < 75 {
+            let idx = rng.usize(0, live.len() - 1);
+            let (p, _) = live[idx];
+            unsafe {
+                assert!(pool.set_prot(p, 4096, PROT_NONE));
+                assert_eq!(pool.page_prot(p), Some(PROT_NONE));
+                assert!(pool.set_prot(p, 4096, PROT_READ | PROT_WRITE));
+                assert_eq!(pool.page_prot(p), Some(PROT_READ | PROT_WRITE));
+            }
+        } else {
+            let idx = rng.usize(0, live.len() - 1);
+            let (p, sz) = live.swap_remove(idx);
+            unsafe {
+                pool.free_pages(p, sz);
+            }
+            assert_eq!(pool.page_prot(p), None);
+        }
+    }
+
+    for (p, sz) in live {
+        unsafe {
+            pool.free_pages(p, sz);
+        }
+    }
+    // All 32 pages must be reclaimable after full drain.
+    let full = pool.alloc_aligned(32 * 4096, 4096, PROT_READ | PROT_WRITE);
+    assert!(!full.is_null());
+    unsafe {
+        pool.free_pages(full, 32 * 4096);
+    }
+}
+
+#[cfg(feature = "kernel")]
+#[test]
+fn chaos_kernel_multicpu_remote_free_and_oom() {
+    if qemu_user() {
+        return;
+    }
+    use crate::os::kernel::{self, IrqGuard, KernelMemory};
+    use crate::os::platform::{BackingMemory, PROT_READ, PROT_WRITE};
+
+    struct SendPtr(*mut u8);
+    // SAFETY: Ownership of the allocated block transfers from producer CPU
+    // to consumer CPU for cross-CPU remote free testing.
+    unsafe impl Send for SendPtr {}
+
+    let steps = (chaos_steps() / 16).max(64) as usize;
+    let mut handles = Vec::new();
+    let mut txs = Vec::new();
+    let mut rxs = Vec::new();
+    const CPUS: usize = 4;
+    for _ in 0..CPUS {
+        let (tx, rx) = std::sync::mpsc::channel::<(SendPtr, usize, u64)>();
+        txs.push(tx);
+        rxs.push(rx);
+    }
+
+    for cpu in 0..CPUS {
+        let tx = txs[(cpu + 1) % CPUS].clone();
+        let rx = rxs.remove(0);
+        handles.push(std::thread::spawn(move || {
+            let mut rng = Rng(chaos_seed() ^ ((cpu as u64 + 1) * 0x517C_C1B7));
+            for i in 0..steps {
+                let _irq = IrqGuard::new();
+                let n = rng.usize(1, 512);
+                let tag = (cpu as u64) << 32 | (i as u64);
+                unsafe {
+                    let p = alloc::malloc(n);
+                    assert!(!p.is_null());
+                    assert_eq!(alloc::usable_size(p), n);
+                    paint(p, n, tag);
+                    tx.send((SendPtr(p), n, tag)).unwrap();
+                }
+                // Exercise early-boot pool OOM path (request > 256 KiB returns null without panic).
+                if i % 32 == 0 && !kernel::is_vmm_ready() {
+                    let oom = unsafe {
+                        KernelMemory::alloc_aligned(512 * 1024, 4096, PROT_READ | PROT_WRITE, 0)
+                    };
+                    assert!(oom.is_null());
+                }
+            }
+            drop(tx);
+            let mut count = 0usize;
+            for (SendPtr(p), n, tag) in rx {
+                let _irq = IrqGuard::new();
+                unsafe {
+                    check(p, n, tag, "kernel-chaos-remote-free");
+                    alloc::free(p);
+                }
+                count += 1;
+            }
+            assert_eq!(count, steps);
+        }));
+    }
+    drop(txs);
+    for h in handles {
+        h.join().expect("kernel chaos worker");
+    }
+}

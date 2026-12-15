@@ -26,17 +26,26 @@ impl SpinLock {
     /// Spin until acquired without returning a guard (for `pthread_atfork` prepare).
     #[inline]
     pub fn lock_raw(&self) {
-        let mut spins = 0u32;
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
+        #[cfg(kani)]
         {
-            spins = spins.wrapping_add(1);
-            if spins > 100 {
-                os_yield();
-            } else {
-                core::hint::spin_loop();
+            let was_locked = self.locked.swap(true, Ordering::Acquire);
+            assert!(!was_locked, "recursive spinlock acquisition under Kani");
+            return;
+        }
+        #[cfg(not(kani))]
+        {
+            let mut spins = 0u32;
+            while self
+                .locked
+                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                spins = spins.wrapping_add(1);
+                if spins > 100 {
+                    os_yield();
+                } else {
+                    core::hint::spin_loop();
+                }
             }
         }
     }
@@ -71,6 +80,7 @@ impl Drop for SpinGuard<'_> {
     }
 }
 
+#[cfg(not(kani))]
 fn os_yield() {
     crate::os::yield_now();
 }
