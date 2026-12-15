@@ -68,7 +68,12 @@ jobs:
         run: |
           cargo test -p elymalloc-core --features uefi --release -- --test-threads=1
           cargo test -p elymalloc-core --features kernel --release -- --test-threads=1
-          cargo test -p elymalloc-core --all-features --release -- --test-threads=1
+          cargo test -p elymalloc-core --features "debug-fill uefi kernel" --release -- --test-threads=1
+          if rustc --version | awk '{split($2,v,"."); exit !(v[1]>1 || (v[1]==1 && v[2]>=100))}'; then
+            cargo test -p elymalloc-core --all-features --release -- --test-threads=1
+            cargo check -p elymalloc-core --no-default-features --features "uefi allocator-api" --target x86_64-unknown-uefi
+            cargo check -p elymalloc-core --no-default-features --features "kernel allocator-api" --target x86_64-unknown-none
+          fi
       - name: UEFI OVMF headless smoke (x86_64)
         working-directory: rust
         run: |

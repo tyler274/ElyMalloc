@@ -4,6 +4,7 @@
 //! mutation. Production backends remain unix / `core::arch`. Install Kani
 //! via `nix develop` or `cargo kani setup`, then `cargo kani -p elymalloc-core`.
 
+mod allocator;
 mod layout;
 mod mem;
 mod os;

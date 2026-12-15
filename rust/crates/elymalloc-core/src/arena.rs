@@ -91,11 +91,13 @@ pub unsafe fn reserve(size: usize, commit: bool, allow_large: bool, exclusive: b
     {
         let p = os::mmap_large(size, false, false);
         if !p.is_null() {
+            let map_guard = crate::allocator::DropGuard::new(p, |ptr| os::munmap(ptr, size));
             let a = register(p, size, true, exclusive, true, -1, true);
             if a.is_null() {
-                os::munmap(p, size);
                 os::enomem();
+                return ptr::null_mut();
             }
+            let _ = crate::allocator::DropGuard::dismiss(map_guard);
             return a;
         }
     }
@@ -149,14 +151,15 @@ pub unsafe fn reserve_huge_os_pages_at(
     if p.is_null() {
         return Err(os::ENOMEM);
     }
+    let map_guard = crate::allocator::DropGuard::new(p, |ptr| os::munmap(ptr, size));
     if node >= 0 {
         let _ = os::bind_numa_preferred(p, size, node);
     }
     let a = register(p, size, true, exclusive, true, node, true);
     if a.is_null() {
-        os::munmap(p, size);
         return Err(os::ENOMEM);
     }
+    let _ = crate::allocator::DropGuard::dismiss(map_guard);
     Ok(a)
 }
 
@@ -309,13 +312,16 @@ pub unsafe fn manage(
     if start.is_null() || size < SLICE_SIZE {
         return ptr::null_mut();
     }
-    let addr = start as usize;
+    let addr = start.addr();
     let aligned = align_up(addr, SLICE_SIZE);
     if aligned < addr {
         return ptr::null_mut();
     }
     let skip = aligned - addr;
-    if size <= skip + SLICE_SIZE {
+    let Some(min_size) = skip.checked_add(SLICE_SIZE) else {
+        return ptr::null_mut();
+    };
+    if size < min_size {
         return ptr::null_mut();
     }
     let usable = (size - skip) & !(SLICE_SIZE - 1);
@@ -330,7 +336,7 @@ pub unsafe fn manage(
     (*a).exclusive = exclusive;
     (*a).committed = is_committed;
     (*a).owned = false;
-    (*a).base = aligned as *mut u8;
+    (*a).base = start.add(skip);
     (*a).size = usable;
     (*a).subproc = crate::subproc::current_ptr();
     (*a).numa_node = if numa_node < 0 { -1 } else { numa_node };
@@ -371,6 +377,28 @@ pub fn fork_lock() {
 pub fn force_unlock() {
     unsafe {
         LOCK.force_unlock();
+    }
+}
+
+/// Invalidate an arena metadata record without unmapping backing memory.
+pub unsafe fn invalidate(a: *mut Arena) {
+    if is_valid(a) {
+        (*a).magic = 0;
+    }
+}
+
+/// Destroy a single arena: invalidates its record and unmaps its backing region
+/// if it was OS-reserved (`owned == true`).
+pub unsafe fn destroy_owned(a: *mut Arena) {
+    if !is_valid(a) {
+        return;
+    }
+    let owned = (*a).owned;
+    let base = (*a).base;
+    let size = (*a).size;
+    (*a).magic = 0;
+    if owned && !base.is_null() && size != 0 {
+        os::munmap(base, size);
     }
 }
 
