@@ -91,6 +91,17 @@ pub unsafe trait BackingMemory {
         Self::DEFAULT_VA_BITS
     }
 
+    /// Translate a raw address into a 0-based key for the two-level page map.
+    ///
+    /// User-space and identity-mapped platforms use the address verbatim;
+    /// higher-half kernels subtract `va_base` so canonical kernel VAs fit
+    /// cleanly inside the 47-bit page map while lower-half foreign addresses
+    /// map out of bounds.
+    #[inline]
+    fn page_map_key(addr: usize) -> usize {
+        addr
+    }
+
     /// Allocate `size` bytes of anonymous read-write memory (null on OOM).
     unsafe fn alloc_anon(size: usize) -> *mut u8;
 
@@ -324,6 +335,17 @@ pub unsafe trait Platform {
         _child: unsafe extern "C" fn(),
     ) {
     }
+
+    /// Save current local IRQ state and disable interrupts before acquiring an
+    /// allocator metadata spinlock (no-op returning `0` on user-space platforms).
+    #[inline]
+    fn irq_save() -> usize {
+        0
+    }
+
+    /// Restore the local IRQ state previously returned by [`Platform::irq_save`].
+    #[inline]
+    unsafe fn irq_restore(_flags: usize) {}
 }
 
 /// Owned anonymous mapping parameterized over a [`BackingMemory`] provider.
@@ -529,6 +551,12 @@ impl<const PAGES: usize, const PAGE_SIZE: usize> StaticPagePool<PAGES, PAGE_SIZE
     #[inline]
     fn base_ptr(&self) -> *mut u8 {
         self.storage.get().cast::<u8>()
+    }
+
+    /// True if `p` falls inside this pool's backing storage.
+    #[inline]
+    pub fn contains(&self, p: *const u8) -> bool {
+        self.page_index(p).is_some()
     }
 
     /// Locate the page index for `p`, if `p` falls inside this pool.

@@ -36,15 +36,7 @@ static L1: AtomicPtr<AtomicPtr<u8>> = AtomicPtr::new(ptr::null_mut());
 
 #[inline]
 fn split(addr: usize) -> (usize, usize) {
-    #[cfg(kani)]
-    {
-        let rel = addr.wrapping_sub(os::backing_base());
-        layout::page_map_split(rel, SLICE_SHIFT, L2_BITS)
-    }
-    #[cfg(not(kani))]
-    {
-        layout::page_map_split(addr, SLICE_SHIFT, L2_BITS)
-    }
+    layout::page_map_split(os::page_map_key(addr), SLICE_SHIFT, L2_BITS)
 }
 
 fn l1_table() -> *mut AtomicPtr<u8> {

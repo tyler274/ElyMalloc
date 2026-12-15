@@ -268,6 +268,8 @@ pub mod platform {
         BackingMemory, MappedRegion, Platform, PlatformTls, PlatformTlsSlot, SingleThreadTls,
         StaticPagePool, HUGE_OS_PAGE_SIZE, LARGE_OS_PAGE_SIZE, PROT_NONE, PROT_READ, PROT_WRITE,
     };
+    #[cfg(feature = "kernel")]
+    pub use crate::os::kernel;
     #[cfg(feature = "uefi")]
     pub use crate::os::uefi;
     pub use crate::os::{HostMemory, HostPlatform, HostTls, Mapping, TlsSlot};
