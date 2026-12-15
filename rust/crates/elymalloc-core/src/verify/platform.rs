@@ -364,6 +364,7 @@ mod kani_proofs {
     }
 
     #[kani::proof]
+    #[kani::unwind(6)]
     fn platform_mapped_region_and_tls_contract() {
         use crate::os;
         let m = MappedRegion::<os::HostMemory>::anon(4096).unwrap();
