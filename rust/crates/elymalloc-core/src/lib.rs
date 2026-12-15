@@ -93,6 +93,7 @@ mod chaos;
 pub mod global;
 mod heap;
 pub mod hooks;
+pub mod hw;
 mod layout;
 mod mem;
 pub mod options;

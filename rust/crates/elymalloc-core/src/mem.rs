@@ -28,6 +28,11 @@ pub unsafe fn fill(p: *mut u8, byte: u8, n: usize) {
         fill_sse2_lanes(p.add(off), byte, n - off);
         return;
     }
+    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    if byte == 0 && n >= crate::hw::CLZERO_MIN_LEN && crate::hw::cpu_features().has_clzero() {
+        crate::hw::clzero_zero_bytes(p, n);
+        return;
+    }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
     fill_x86(p, byte, n);
     #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(kani)))]
@@ -37,24 +42,21 @@ pub unsafe fn fill(p: *mut u8, byte: u8, n: usize) {
         all(target_arch = "x86_64", target_feature = "sse2", not(kani)),
         all(target_arch = "aarch64", target_feature = "neon", not(kani))
     )))]
-    ptr::write_bytes(p, byte, n);
+    if byte == 0 {
+        crate::hw::zero_bytes_fast(p, n);
+    } else {
+        ptr::write_bytes(p, byte, n);
+    }
 }
 
-/// Word-sized zero of the user payload (C `mi_memzero_block` on the small zalloc path).
+/// Fast zeroing of user payload (`zalloc`/`calloc`/page zeroing).
+///
+/// Dispatches to CPUID-gated `CLZERO` (AMD Zen 5) or `ERMS`/`FSRM` `REP STOSB`
+/// on `x86_64` (pure integer, safe inside soft-float kernels/UEFI) and falls
+/// back to portable word-wise scalar zeroing elsewhere and under Kani.
 #[inline]
 pub unsafe fn zero_user(p: *mut u8, n: usize) {
-    if p.is_null() || n == 0 {
-        return;
-    }
-    let words = n / crate::PTR_SIZE;
-    let w = p as *mut usize;
-    for i in 0..words {
-        *w.add(i) = 0;
-    }
-    let rem = n % crate::PTR_SIZE;
-    if rem != 0 {
-        ptr::write_bytes(p.add(words * crate::PTR_SIZE), 0, rem);
-    }
+    crate::hw::zero_bytes_fast(p, n);
 }
 
 /// Non-overlapping copy (realloc).

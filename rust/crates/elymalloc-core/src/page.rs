@@ -224,7 +224,12 @@ impl Page {
 static KEY_SEQ: AtomicU64 = AtomicU64::new(0x9E37_79B9);
 
 unsafe fn init_keys(page: *mut Page) {
-    let n = KEY_SEQ.fetch_add(0x9E37, Ordering::Relaxed) as usize;
+    let seq = KEY_SEQ.fetch_add(0x9E37, Ordering::Relaxed);
+    #[cfg(not(kani))]
+    let ent = crate::hw::hardware_entropy_u64();
+    #[cfg(kani)]
+    let ent = 0u64;
+    let n = (seq ^ ent) as usize;
     let a = ptrx::addr_mut(page);
     (*page).key1 = a
         .wrapping_mul(0x9E37_79B9_7F4A_7C15u64 as usize)
