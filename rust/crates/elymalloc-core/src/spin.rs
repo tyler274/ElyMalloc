@@ -9,9 +9,10 @@ pub struct SpinLock {
     locked: AtomicBool,
 }
 
-/// Guard; unlocks on drop.
+/// Guard; unlocks and restores local IRQ state on drop.
 pub struct SpinGuard<'a> {
     lock: &'a SpinLock,
+    irq_flags: usize,
 }
 
 impl SpinLock {
@@ -40,11 +41,16 @@ impl SpinLock {
         }
     }
 
-    /// Spin until acquired. Must not allocate while held.
+    /// Save/disable local IRQs (on kernel platforms) and spin until acquired.
+    /// Must not allocate while held.
     #[inline]
     pub fn lock(&self) -> SpinGuard<'_> {
+        let irq_flags = crate::os::irq_save();
         self.lock_raw();
-        SpinGuard { lock: self }
+        SpinGuard {
+            lock: self,
+            irq_flags,
+        }
     }
 
     /// Reset after fork in the child, where the lock may have been held.
@@ -59,6 +65,9 @@ impl SpinLock {
 impl Drop for SpinGuard<'_> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
+        unsafe {
+            crate::os::irq_restore(self.irq_flags);
+        }
     }
 }
 

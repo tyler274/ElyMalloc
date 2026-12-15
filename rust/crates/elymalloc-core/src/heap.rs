@@ -331,8 +331,9 @@ fn list_remove(head: &mut *mut Page, page: *mut Page) {
 
 unsafe fn reclaim_abandoned(h: *mut ThreadHeap, bin: usize) -> *mut Page {
     // C skips arbitrary reclaim when the thread is in a pool (blocked
-    // workers should not absorb abandoned pages from other tasks).
-    if (*h).in_threadpool {
+    // workers should not absorb abandoned pages from other tasks), and an
+    // arena-exclusive heap must never absorb non-arena abandoned pages.
+    if (*h).in_threadpool || !(*h).arena.is_null() {
         return ptr::null_mut();
     }
     // A full abandoned page (live objects, empty `local_free`) must still be

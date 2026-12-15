@@ -221,6 +221,11 @@ unsafe impl BackingMemory for KaniMemory {
     }
 
     #[inline]
+    fn page_map_key(addr: usize) -> usize {
+        addr.wrapping_sub(backing_base())
+    }
+
+    #[inline]
     unsafe fn alloc_anon(size: usize) -> *mut u8 {
         alloc_pages(size, PAGE, PROT_READ | PROT_WRITE)
     }

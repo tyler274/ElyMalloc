@@ -10,6 +10,8 @@
 //! trims lead/trail on Unix. Guard pages use `PROT_NONE` / `PAGE_NOACCESS`.
 
 pub mod freestanding;
+#[cfg(feature = "kernel")]
+pub mod kernel;
 pub mod platform;
 #[cfg(feature = "uefi")]
 pub mod uefi;
@@ -55,12 +57,15 @@ pub type HostPlatform = windows::WindowsPlatform;
 pub type HostPlatform = wasm::WasmPlatform;
 #[cfg(all(not(kani), feature = "uefi", target_os = "uefi"))]
 pub type HostPlatform = uefi::UefiPlatform;
+#[cfg(all(not(kani), feature = "kernel", target_os = "none"))]
+pub type HostPlatform = kernel::KernelPlatform;
 #[cfg(all(
     not(kani),
     not(unix),
     not(windows),
     not(target_arch = "wasm32"),
-    not(all(feature = "uefi", target_os = "uefi"))
+    not(all(feature = "uefi", target_os = "uefi")),
+    not(all(feature = "kernel", target_os = "none"))
 ))]
 pub type HostPlatform = freestanding::FreestandingPlatform;
 
@@ -129,6 +134,21 @@ pub fn page_size() -> usize {
 #[allow(dead_code)]
 pub fn va_bits() -> usize {
     HostMemory::va_bits()
+}
+
+#[inline]
+pub fn page_map_key(addr: usize) -> usize {
+    HostMemory::page_map_key(addr)
+}
+
+#[inline]
+pub fn irq_save() -> usize {
+    HostPlatform::irq_save()
+}
+
+#[inline]
+pub unsafe fn irq_restore(flags: usize) {
+    HostPlatform::irq_restore(flags);
 }
 
 #[inline]
