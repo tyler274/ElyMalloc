@@ -190,7 +190,7 @@ pub fn init() {
 ///
 /// # Safety
 /// Must run only from the `pthread_atfork` prepare handler.
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) unsafe fn fork_prepare() {
     INIT_LOCK.lock_raw();
     bin::fork_lock();
@@ -204,7 +204,7 @@ pub(crate) unsafe fn fork_prepare() {
 ///
 /// # Safety
 /// Must run only from the `pthread_atfork` parent handler after [`fork_prepare`].
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) unsafe fn fork_parent() {
     os::force_unlock();
     profile::fork_unlock_parent();
@@ -218,7 +218,7 @@ pub(crate) unsafe fn fork_parent() {
 ///
 /// # Safety
 /// Must run only from the `pthread_atfork` child handler, before other threads exist.
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) unsafe fn fork_child() {
     os::force_unlock();
     profile::fork_unlock_child();
@@ -256,6 +256,21 @@ pub use heap::{
 pub use hooks::error as report_error;
 pub use options as mi_options;
 pub use os::ENOSYS;
+
+/// Public `no_std` platform and backing-memory traits, freestanding hooks, and
+/// static page pool for custom OS / UEFI / bare-metal kernel integrations.
+pub mod platform {
+    pub use crate::os::freestanding::{
+        hooks, install_hooks, last_errno, FreestandingHooks, FreestandingMemory,
+        FreestandingPlatform,
+    };
+    pub use crate::os::platform::{
+        BackingMemory, MappedRegion, Platform, PlatformTls, PlatformTlsSlot, SingleThreadTls,
+        StaticPagePool, HUGE_OS_PAGE_SIZE, LARGE_OS_PAGE_SIZE, PROT_NONE, PROT_READ, PROT_WRITE,
+    };
+    pub use crate::os::{HostMemory, HostPlatform, HostTls, Mapping, TlsSlot};
+}
+
 pub use profile::{
     heap_profile, heap_profile_disable, profile as attach_profile, profiler_snapshot,
     profiler_start, profiler_stop, subproc_profile, Profiler, ProfilerSampleData,

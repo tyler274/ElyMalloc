@@ -104,12 +104,12 @@ pub fn init_bin_sizes() {
     BINS.ready.store(true, Ordering::Release);
 }
 
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) fn fork_lock() {
     BINS.lock.lock_raw();
 }
 
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) unsafe fn fork_unlock() {
     BINS.lock.force_unlock();
 }

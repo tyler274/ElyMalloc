@@ -1025,8 +1025,8 @@ pub unsafe fn realloc_is_in_place(page: *mut Page, usable: usize, newsize: usize
         return true;
     }
     // Huge singleton page: stay in place when >= half and OS can reset tail.
-    #[cfg(not(target_arch = "wasm32"))]
-    if (*page).capacity == 1
+    if <os::HostMemory as os::BackingMemory>::SUPPORTS_RESET
+        && (*page).capacity == 1
         && !(*page).is_guarded()
         && !(*page).is_pinned()
         && (*page).block_size > crate::LARGE_MAX_OBJ_SIZE
@@ -1040,8 +1040,8 @@ pub unsafe fn realloc_is_in_place(page: *mut Page, usable: usize, newsize: usize
 
 /// Reset OS pages in the unused tail of a huge singleton block shrunk in place.
 pub unsafe fn shrink_in_place(page: *mut Page, p: *mut u8, newsize: usize, usable: usize) {
-    #[cfg(not(target_arch = "wasm32"))]
-    if !page.is_null()
+    if <os::HostMemory as os::BackingMemory>::SUPPORTS_RESET
+        && !page.is_null()
         && (*page).capacity == 1
         && !(*page).is_guarded()
         && !(*page).is_pinned()
@@ -1053,10 +1053,9 @@ pub unsafe fn shrink_in_place(page: *mut Page, p: *mut u8, newsize: usize, usabl
         let tail_start = crate::align_up(ptrx::addr_mut(p).saturating_add(newsize), ps);
         let tail_end = ptrx::addr_mut(p).saturating_add(usable) & !(ps - 1);
         if tail_end > tail_start {
-            os::reset(tail_start as *mut u8, tail_end - tail_start);
+            os::reset(p.with_addr(tail_start), tail_end - tail_start);
         }
     }
-    let _ = (page, p, newsize, usable);
 }
 
 /// Bytes charged to stats for this page (class / huge payload, not the user size).

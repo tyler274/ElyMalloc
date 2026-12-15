@@ -269,19 +269,19 @@ pub unsafe fn on_free(p: *mut u8) {
     }
 }
 
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) fn fork_lock() {
     SAMPLES.lock_raw();
     SNAPSHOT_LOCK.lock_raw();
 }
 
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) unsafe fn fork_unlock_parent() {
     SNAPSHOT_LOCK.force_unlock();
     SAMPLES.force_unlock();
 }
 
-#[cfg(all(unix, not(kani)))]
+#[allow(dead_code)]
 pub(crate) unsafe fn fork_unlock_child() {
     SAMPLE_OWNER.store(0, Ordering::Release);
     SNAPSHOT_LOCK.force_unlock();

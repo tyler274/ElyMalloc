@@ -6,6 +6,7 @@
 //! accepted for ABI compatibility but do not change this rewrite's always-on
 //! mitigations.
 
+use crate::os::{HostPlatform, Platform};
 use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 pub const OPTION_COUNT: usize = 57;
@@ -115,10 +116,7 @@ pub fn init() {
     set(36, 2); // page_full_retain
     set(37, 4); // page_max_candidates
     set(42, 32); // page_cross_thread_max_reclaim
-    #[cfg(target_os = "linux")]
-    set(43, 2); // allow_thp FULL (C Linux default: never split THP on purge)
-    #[cfg(not(target_os = "linux"))]
-    set(43, 0);
+    set(43, crate::os::HostPlatform::DEFAULT_ALLOW_THP);
     set(OPTION_PROFILE_ALLOC_INTERVAL, 1024 * 1024); // 1 GiB (in KiB)
     set(OPTION_PROFILE_SAMPLE_RATE, 512 * 1024); // 512 KiB
     set(OPTION_STATS_MERGE_THRESHOLD, 4 * 1024 * 1024); // 4 MiB
@@ -126,14 +124,6 @@ pub fn init() {
     apply_env();
 }
 
-fn apply_env() {
-    #[cfg(unix)]
-    apply_env_unix();
-    #[cfg(windows)]
-    apply_env_windows();
-}
-
-#[cfg(unix)]
 fn is_safe_env_option(opt: i32) -> bool {
     matches!(
         opt,
@@ -141,9 +131,11 @@ fn is_safe_env_option(opt: i32) -> bool {
     )
 }
 
-#[cfg(unix)]
-fn apply_env_unix() {
-    let elevated = unsafe { libc::geteuid() != libc::getuid() || libc::getegid() != libc::getgid() };
+fn apply_env() {
+    if !HostPlatform::HAS_ENV {
+        return;
+    }
+    let elevated = crate::os::is_elevated();
     for (i, name) in NAMES.iter().enumerate() {
         if elevated && !is_safe_env_option(i as i32) {
             continue;
@@ -156,47 +148,15 @@ fn apply_env_unix() {
         key[..prefix.len()].copy_from_slice(prefix);
         key[prefix.len()..prefix.len() + name.len()].copy_from_slice(name.as_bytes());
         unsafe {
-            let v = libc::getenv(key.as_ptr() as *const libc::c_char);
-            if v.is_null() {
-                continue;
-            }
-            if let Some(n) =
-                parse_env_bytes(core::slice::from_raw_parts(v as *const u8, libc::strlen(v)))
-            {
-                set(i as i32, n);
-            }
+            crate::os::with_env(&key[..prefix.len() + name.len() + 1], |bytes| {
+                if let Some(n) = parse_env_bytes(bytes) {
+                    set(i as i32, n);
+                }
+            });
         }
     }
 }
 
-#[cfg(windows)]
-fn apply_env_windows() {
-    unsafe extern "C" {
-        fn getenv(name: *const core::ffi::c_char) -> *const core::ffi::c_char;
-        fn strlen(s: *const core::ffi::c_char) -> usize;
-    }
-    for (i, name) in NAMES.iter().enumerate() {
-        let mut key = [0u8; 80];
-        let prefix = b"mimalloc_";
-        if prefix.len() + name.len() + 1 > key.len() {
-            continue;
-        }
-        key[..prefix.len()].copy_from_slice(prefix);
-        key[prefix.len()..prefix.len() + name.len()].copy_from_slice(name.as_bytes());
-        unsafe {
-            let v = getenv(key.as_ptr() as *const core::ffi::c_char);
-            if v.is_null() {
-                continue;
-            }
-            if let Some(n) = parse_env_bytes(core::slice::from_raw_parts(v as *const u8, strlen(v)))
-            {
-                set(i as i32, n);
-            }
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn parse_env_bytes(bytes: &[u8]) -> Option<i64> {
     if bytes.is_empty() {
         return Some(1);
