@@ -89,6 +89,8 @@ pub struct Page {
     pub key1: usize,
     pub key2: usize,
     pub subproc: *mut crate::subproc::Subproc,
+    /// Originating [`Arena`] when `FLAG_ARENA` is set (for quota release on free).
+    pub arena: *mut Arena,
     /// Delayed purge deadline in [`os::now_ms`] ms while this page sits empty
     /// (C arena `purge_expire`); 0 = not scheduled.
     pub purge_expire: u64,
@@ -178,11 +180,19 @@ impl Page {
 
     /// Mark arena-backed memory pinned when the arena uses large OS pages.
     #[inline]
-    unsafe fn set_arena_from(&self, arena: *mut Arena) {
+    unsafe fn set_arena_from(&mut self, arena: *mut Arena) {
+        self.arena = arena;
         self.set_arena();
         if arena::is_valid(arena) && (*arena).is_large {
             self.flags.fetch_or(FLAG_PINNED, Ordering::Release);
         }
+    }
+
+    /// Pin this page so delayed empty-page purging never resets its free list
+    /// (used by hard-RT `prewarm_slabs`).
+    #[inline]
+    pub fn pin(&self) {
+        self.flags.fetch_or(FLAG_PINNED, Ordering::Release);
     }
 
     /// Sampled allocation with a `PROT_NONE` OS page after the object (C `MI_GUARDED`).
@@ -329,11 +339,7 @@ fn block_align(block_size: usize) -> usize {
 
 /// `[lead guard][Page][mid guard][blocks…][end guard]` - C `MI_SECURE` / `MI_SECURE=FULL`.
 fn meta_prefix(block_align: usize) -> (usize, usize, usize) {
-    layout::meta_prefix(
-        os::page_size(),
-        core::mem::size_of::<Page>(),
-        block_align,
-    )
+    layout::meta_prefix(os::page_size(), core::mem::size_of::<Page>(), block_align)
 }
 
 #[inline]
@@ -378,7 +384,12 @@ fn shuffle_usize(x: usize) -> usize {
 }
 
 /// Randomized free list (C `mi_page_free_list_extend_secure`, `MI_SECURE>=2`).
-pub(crate) unsafe fn init_local_free(page: *mut Page, area: *mut u8, bsize: usize, capacity: usize) {
+pub(crate) unsafe fn init_local_free(
+    page: *mut Page,
+    area: *mut u8,
+    bsize: usize,
+    capacity: usize,
+) {
     const MAX_SLICES: usize = 64;
     (*page).local_free = ptr::null_mut();
     if capacity == 0 || area.is_null() || bsize == 0 {
@@ -730,6 +741,36 @@ pub unsafe fn pop_local(page: *mut Page) -> *mut u8 {
     p
 }
 
+/// Non-blocking O(1) pop of a single block from `thread_free` for hard-RT
+/// deterministic allocation paths.
+///
+/// # Safety
+/// Caller must hold exclusive consumer ownership of `page` (e.g. `Heap::lock`),
+/// guaranteeing no concurrent `collect` or other consumer can cause ABA.
+#[inline]
+pub unsafe fn pop_thread_free_one(page: *mut Page) -> *mut u8 {
+    if page.is_null() {
+        return ptr::null_mut();
+    }
+    for _ in 0..4 {
+        let old = (*page).thread_free.load(Ordering::Acquire);
+        if old.is_null() {
+            return ptr::null_mut();
+        }
+        let next = block_next(page, old);
+        if (*page)
+            .thread_free
+            .compare_exchange(old, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            let p = old as *mut u8;
+            clear_block_next(p);
+            return p;
+        }
+    }
+    ptr::null_mut()
+}
+
 /// Owning-thread alloc fast path (C `mi_page_malloc` + `_mi_page_free_collect`).
 ///
 /// Owner frees land on `local_free` and are popped directly here without
@@ -1013,8 +1054,8 @@ pub unsafe fn realloc_is_in_place(page: *mut Page, usable: usize, newsize: usize
     if page.is_null() || newsize == 0 || newsize > usable {
         return false;
     }
-    let small_block_max = crate::bin::good_size(crate::alloc::SMALL_SIZE_MAX)
-        .saturating_add(PADDING_SIZE);
+    let small_block_max =
+        crate::bin::good_size(crate::alloc::SMALL_SIZE_MAX).saturating_add(PADDING_SIZE);
     if !(*page).is_guarded()
         && newsize <= crate::alloc::SMALL_SIZE_MAX
         && (*page).block_size > small_block_max

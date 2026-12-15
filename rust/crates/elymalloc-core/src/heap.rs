@@ -430,6 +430,11 @@ unsafe fn maybe_deferred_free(h: *mut ThreadHeap) {
 /// Allocate from the current page of `bin`, then other owned pages, then a new page.
 pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
     let block_size = bin::bin_size(bin);
+    let arena = (*h).arena;
+    if !arena.is_null() && arena::is_valid(arena) && !(*arena).quota.try_charge(block_size) {
+        os::enomem();
+        return ptr::null_mut();
+    }
     let mut page = (*h).current[bin];
     if !page.is_null() {
         sync_page_preserve(h, page);
@@ -461,8 +466,16 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
             break;
         }
     }
+    if !arena.is_null() && arena::is_valid(arena) && (*arena).quota.is_no_grow() {
+        (*arena).quota.rollback_charge(block_size, true);
+        os::enomem();
+        return ptr::null_mut();
+    }
     page = new_page(h, bin, block_size);
     if page.is_null() {
+        if !arena.is_null() && arena::is_valid(arena) {
+            (*arena).quota.rollback_charge(block_size, true);
+        }
         os::enomem();
         return ptr::null_mut();
     }
@@ -477,6 +490,9 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
             page::create(block_size, map_size, (*h).arena)
         };
         if fresh.is_null() {
+            if !arena.is_null() && arena::is_valid(arena) {
+                (*arena).quota.rollback_charge(block_size, true);
+            }
             os::enomem();
             return ptr::null_mut();
         }
@@ -488,6 +504,9 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
         (*h).current[bin] = fresh;
         let p = page::pop_local(fresh);
         if p.is_null() {
+            if !arena.is_null() && arena::is_valid(arena) {
+                (*arena).quota.rollback_charge(block_size, true);
+            }
             os::enomem();
             return ptr::null_mut();
         }
@@ -511,8 +530,32 @@ pub unsafe fn malloc_huge_at(
     align: usize,
     offset: usize,
 ) -> *mut u8 {
-    let page = page::create_huge(size, align, offset, (*h).arena);
+    let arena = (*h).arena;
+    if !arena.is_null() && arena::is_valid(arena) {
+        if (*arena).quota.is_no_grow() {
+            (*arena).quota.record_rejection();
+            os::enomem();
+            return ptr::null_mut();
+        }
+        let max = (*arena).quota.max_bytes();
+        let live = (*arena).quota.stats().live_bytes;
+        if size > max || live.saturating_add(size) > max {
+            (*arena).quota.record_rejection();
+            os::enomem();
+            return ptr::null_mut();
+        }
+    }
+    let page = page::create_huge(size, align, offset, arena);
     if page.is_null() {
+        if !arena.is_null() && arena::is_valid(arena) {
+            (*arena).quota.record_rejection();
+        }
+        os::enomem();
+        return ptr::null_mut();
+    }
+    let charge = page::stat_size(page);
+    if !arena.is_null() && arena::is_valid(arena) && !(*arena).quota.try_charge(charge) {
+        page::destroy(page);
         os::enomem();
         return ptr::null_mut();
     }
@@ -523,13 +566,16 @@ pub unsafe fn malloc_huge_at(
     list_push(&mut (*h).huge, page);
     let p = page::pop_local(page);
     if p.is_null() {
+        if !arena.is_null() && arena::is_valid(arena) {
+            (*arena).quota.rollback_charge(charge, false);
+        }
         list_remove(&mut (*h).huge, page);
         page::destroy(page);
         os::enomem();
         return ptr::null_mut();
     }
-    crate::stats::malloc_add((*page).block_size);
-    (*h).stats.add_malloc((*page).block_size);
+    crate::stats::malloc_add(charge);
+    (*h).stats.add_malloc(charge);
     p
 }
 
@@ -564,13 +610,25 @@ unsafe fn should_guard(h: *mut ThreadHeap, size: usize) -> bool {
 }
 
 unsafe fn malloc_guarded(h: *mut ThreadHeap, size: usize, align: usize) -> *mut u8 {
+    let arena = (*h).arena;
+    if !arena.is_null() && arena::is_valid(arena) && (*arena).quota.is_no_grow() {
+        (*arena).quota.record_rejection();
+        os::enomem();
+        return ptr::null_mut();
+    }
     let os = os::page_size();
     let align = if align == 0 { 16 } else { align };
     let obj = align_up(page::request_size(size), 16.max(align).min(os));
     let payload =
         align_up(obj.saturating_add(core::mem::size_of::<page::Block>()), os).saturating_add(os);
-    let page = page::create_huge(payload, os, 0, (*h).arena);
+    let page = page::create_huge(payload, os, 0, arena);
     if page.is_null() {
+        os::enomem();
+        return ptr::null_mut();
+    }
+    let charge = (*page).block_size.saturating_sub(os);
+    if !arena.is_null() && arena::is_valid(arena) && !(*arena).quota.try_charge(charge) {
+        page::destroy(page);
         os::enomem();
         return ptr::null_mut();
     }
@@ -581,6 +639,9 @@ unsafe fn malloc_guarded(h: *mut ThreadHeap, size: usize, align: usize) -> *mut 
     list_push(&mut (*h).huge, page);
     let raw = page::pop_local(page);
     if raw.is_null() {
+        if !arena.is_null() && arena::is_valid(arena) {
+            (*arena).quota.rollback_charge(charge, false);
+        }
         list_remove(&mut (*h).huge, page);
         page::destroy(page);
         os::enomem();
@@ -588,6 +649,9 @@ unsafe fn malloc_guarded(h: *mut ThreadHeap, size: usize, align: usize) -> *mut 
     }
     let p = page::arm_guarded(page, obj);
     if p.is_null() {
+        if !arena.is_null() && arena::is_valid(arena) {
+            (*arena).quota.rollback_charge(charge, false);
+        }
         list_remove(&mut (*h).huge, page);
         page::destroy(page);
         os::enomem();
@@ -847,6 +911,32 @@ pub unsafe fn heap_delete(h: *mut Heap) {
     free_heap_obj(h);
 }
 
+/// Tear down every page in `h`, reset its exclusive arena bump cursor to `0`,
+/// and clear `ArenaQuota::live_bytes` without freeing the `Heap` or `Arena`
+/// handles (RT-M6.4 warm/cold `RestartPartition`).
+///
+/// # Safety
+/// Every prior allocation from `h` must be abandoned/dead and never accessed
+/// afterwards. Stale `free` calls become harmless no-ops because all `page_map`
+/// entries are cleared during page teardown.
+pub unsafe fn heap_reset_in_place(h: *mut Heap) {
+    if !heap_is_ok(h) || (*h).is_main {
+        return;
+    }
+    let _g = (*h).lock.lock();
+    let th = (*h).inner;
+    if !th.is_null() {
+        destroy_thread_heap_pages(th);
+        let arena = (*th).arena;
+        if !arena.is_null() && arena::is_valid(arena) {
+            (*arena).quota.reset_live_bytes();
+            if (*arena).exclusive {
+                arena::reset_bump(arena);
+            }
+        }
+    }
+}
+
 /// `mi_heap_destroy`: unmap all pages (leaks user pointers), then free the heap.
 pub unsafe fn heap_destroy(h: *mut Heap) {
     if !heap_is_ok(h) {
@@ -943,6 +1033,11 @@ pub unsafe fn theap_malloc_aligned(th: *mut ThreadHeap, size: usize, align: usiz
             let pg = crate::page_map::get(p);
             crate::stats::malloc_sub((*pg).block_size);
             (*th).stats.sub_malloc((*pg).block_size);
+            if !(*th).arena.is_null() && arena::is_valid((*th).arena) {
+                (*(*th).arena)
+                    .quota
+                    .rollback_charge((*pg).block_size, false);
+            }
             page::push_local(pg, p);
             return finish_user(
                 th,
@@ -1132,6 +1227,210 @@ pub unsafe fn heap_malloc_aligned(h: *mut Heap, size: usize, align: usize) -> *m
         return ptr::null_mut();
     }
     theap_malloc_aligned((*h).inner, size, align)
+}
+
+/// Maximum number of pre-warmed pages scanned in `heap_try_alloc_deterministic`
+/// to preserve a strict O(1) bounded WCET.
+const MAX_DETERMINISTIC_PAGES: usize = 4;
+
+/// Resolve `(bin, block_size)` for a slab-eligible `(size, align)` request.
+///
+/// Returns `None` if `align` is invalid, `align >= SLICE_SIZE`, or the padded
+/// request exceeds [`LARGE_MAX_OBJ_SIZE`] (requiring a huge singleton page).
+pub fn aligned_bin_for_layout(size: usize, align: usize) -> Option<(usize, usize)> {
+    let align = if align == 0 { 16 } else { align };
+    if !align.is_power_of_two() || align >= SLICE_SIZE || !crate::layout::max_alloc_ok(size) {
+        return None;
+    }
+    bin::init_bin_sizes();
+    let mut need = page::padded_need(size).max(align);
+    loop {
+        let b = bin::bin_for_size(need);
+        if b >= crate::BIN_HUGE {
+            return None;
+        }
+        let bs = bin::bin_size(b);
+        if bs & (align - 1) == 0 {
+            return Some((b, bs));
+        }
+        need = bs.saturating_add(1);
+        if need > LARGE_MAX_OBJ_SIZE {
+            return None;
+        }
+    }
+}
+
+/// Pre-warm `pages` pinned slab pages for `bin` inside `h`'s backing arena.
+///
+/// Explicitly allowed even when `(*arena).quota.is_no_grow()` is `true` so
+/// hard-RT partitions can pre-populate resident slabs during init before
+/// entering their deterministic real-time loop. Pre-warmed pages are marked
+/// pinned (`FLAG_PINNED`) so delayed empty-page purging never clears their
+/// encoded free lists. Returns the number of pages successfully pre-warmed.
+pub unsafe fn heap_prewarm_slab_bin(h: *mut Heap, bin: usize, pages: usize) -> usize {
+    if !heap_is_ok(h) || (*h).is_main || bin >= crate::BIN_HUGE || pages == 0 {
+        return 0;
+    }
+    crate::init();
+    let _g = (*h).lock.lock();
+    let th = (*h).inner;
+    if th.is_null() {
+        return 0;
+    }
+    let block_size = bin::bin_size(bin);
+    if block_size == 0 {
+        return 0;
+    }
+    let map_size = bin::page_size_for_block(block_size);
+    let mut warmed = 0usize;
+    while warmed < pages {
+        let pg = page::create(block_size, map_size, (*th).arena);
+        if pg.is_null() {
+            break;
+        }
+        (*pg).heap.store(th, Ordering::Release);
+        (*pg).subproc = (*th).subproc;
+        (*pg).pin();
+        sync_page_preserve(th, pg);
+        (*th).stats.add_page();
+        list_push(&mut (*th).lists[bin], pg);
+        if (*th).current[bin].is_null() {
+            (*th).current[bin] = pg;
+        }
+        warmed += 1;
+    }
+    warmed
+}
+
+/// Deterministic non-blocking O(1) allocation from pre-warmed slabs in `h`.
+///
+/// - Uses `SpinLock::try_lock()` (zero spinning, IRQ-safe).
+/// - Atomically enforces `ArenaQuota::try_charge(block_size)` (fail-closed).
+/// - Pops strictly from already-warmed pinned pages in `bin` (`pop_local`, with
+///   a bounded 4-retry `pop_thread_free_one` fallback).
+/// - **Never** invokes `new_page`, `page::create`, `arena::alloc`, OS/VMM
+///   backends, `maybe_deferred_free`, or cross-arena reclaim.
+/// - Preserves full `MI_SECURE` 8-byte `{canary, delta}` trailer + `0xDE` slack
+///   fill via `finish_user`.
+pub unsafe fn heap_try_alloc_deterministic(h: *mut Heap, size: usize, align: usize) -> *mut u8 {
+    if !heap_is_ok(h) || (*h).is_main || crate::tls::is_thread_done() {
+        return ptr::null_mut();
+    }
+    let align = if align == 0 { 16 } else { align };
+    let Some((bin, block_size)) = aligned_bin_for_layout(size, align) else {
+        os::enomem();
+        return ptr::null_mut();
+    };
+    let Some(_g) = (*h).lock.try_lock() else {
+        return ptr::null_mut();
+    };
+    if heap_is_released_for_me(h) {
+        return ptr::null_mut();
+    }
+    let th = (*h).inner;
+    if th.is_null() {
+        return ptr::null_mut();
+    }
+    let arena = (*th).arena;
+    if !arena.is_null() && arena::is_valid(arena) && !(*arena).quota.try_charge(block_size) {
+        os::enomem();
+        return ptr::null_mut();
+    }
+
+    let mut cur = (*th).current[bin];
+    let head = (*th).lists[bin];
+    if cur.is_null() {
+        cur = head;
+    }
+    let mut wrapped = cur == head;
+    let mut scanned = 0usize;
+    while !cur.is_null() && scanned < MAX_DETERMINISTIC_PAGES {
+        sync_page_preserve(th, cur);
+        let mut from_thread_free = false;
+        let mut p = page::pop_local(cur);
+        if p.is_null() {
+            p = page::pop_thread_free_one(cur);
+            from_thread_free = !p.is_null();
+        }
+        if !p.is_null() {
+            if p.addr() & (align - 1) == 0 {
+                (*th).current[bin] = cur;
+                crate::stats::malloc_add(block_size);
+                (*th).stats.add_malloc(block_size);
+                return finish_user(th, p, size);
+            }
+            if from_thread_free {
+                page::push_thread_free(cur, p);
+            } else {
+                page::push_local(cur, p);
+            }
+            break;
+        }
+        cur = (*cur).next;
+        if cur.is_null() && !wrapped {
+            cur = head;
+            wrapped = true;
+        }
+        scanned += 1;
+    }
+
+    if !arena.is_null() && arena::is_valid(arena) {
+        (*arena).quota.rollback_charge(block_size, true);
+    }
+    os::enomem();
+    ptr::null_mut()
+}
+
+/// Non-blocking O(1) local free back onto `(*page).local_free` for a scoped
+/// heap/arena handle.
+///
+/// Returns `true` if `p` was handled directly (including invalid/corrupted
+/// canary rejection), or `false` if the caller should fall back to
+/// [`crate::alloc::free`] (e.g. lock contended, huge singleton page, quarantine
+/// active, or foreign pointer).
+pub unsafe fn heap_try_free_local(h: *mut Heap, p: *mut u8) -> bool {
+    if !heap_is_ok(h) || (*h).is_main || p.is_null() {
+        return false;
+    }
+    if crate::options::get_size(crate::quarantine::OPTION_QUARANTINE) != 0
+        || crate::quarantine::contains(p)
+    {
+        return false;
+    }
+    let pg = crate::page_map::get(p);
+    if pg.is_null()
+        || (*pg).magic != page::PAGE_MAGIC
+        || (*pg).capacity <= 1
+        || (*pg).is_guarded()
+        || !page::contains(pg, p)
+        || !page::is_block_start(pg, p)
+    {
+        return false;
+    }
+    let Some(_g) = (*h).lock.try_lock() else {
+        return false;
+    };
+    let th = (*h).inner;
+    if th.is_null() || (*pg).heap.load(Ordering::Acquire) != th {
+        return false;
+    }
+    crate::profile::on_free(p);
+    let user = page::usable_size(pg, p);
+    if !page::check_free(pg, p) {
+        return true;
+    }
+    if crate::quarantine::zero_on_free() && user != 0 {
+        crate::mem::fill(p, 0, user);
+    }
+    let usable = page::stat_size(pg);
+    crate::stats::malloc_sub(usable);
+    (*th).stats.sub_malloc(usable);
+    let arena = (*pg).arena;
+    if !arena.is_null() && arena::is_valid(arena) {
+        (*arena).quota.release(usable);
+    }
+    page::push_local(pg, p);
+    true
 }
 
 pub unsafe fn theap_malloc_aligned_at(

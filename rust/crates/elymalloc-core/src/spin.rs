@@ -62,6 +62,30 @@ impl SpinLock {
         }
     }
 
+    /// Non-blocking IRQ-safe lock acquisition for deterministic hard-RT paths.
+    ///
+    /// Attempts a single atomic acquisition without spinning; restores local
+    /// IRQ state immediately and returns `None` if already held.
+    #[inline]
+    pub fn try_lock(&self) -> Option<SpinGuard<'_>> {
+        let irq_flags = crate::os::irq_save();
+        let acquired = self
+            .locked
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok();
+        if acquired {
+            Some(SpinGuard {
+                lock: self,
+                irq_flags,
+            })
+        } else {
+            unsafe {
+                crate::os::irq_restore(irq_flags);
+            }
+            None
+        }
+    }
+
     /// Reset after fork in the child, where the lock may have been held.
     ///
     /// # Safety

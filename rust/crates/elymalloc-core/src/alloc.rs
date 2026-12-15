@@ -231,6 +231,10 @@ pub unsafe fn free(p: *mut u8) {
     if !owner.is_null() {
         (*owner).stats.sub_malloc(usable);
     }
+    let arena = (*page).arena;
+    if !arena.is_null() && crate::arena::is_valid(arena) {
+        (*arena).quota.release(usable);
+    }
     if (*page).capacity == 1 {
         heap::unlink_huge(owner, page);
         page::destroy(page);
