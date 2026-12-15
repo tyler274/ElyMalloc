@@ -10,6 +10,10 @@ default = []
 debug-fill = []
 uefi = []
 kernel = []
+# Implements `core::alloc::Allocator` (using `core::mem::DropGuard`) for
+# `ElyMalloc`, `HeapAlloc`, and `ArenaAlloc`. Stable on Rust >= 1.100.0
+# without `#![feature(...)]`.
+allocator-api = []
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

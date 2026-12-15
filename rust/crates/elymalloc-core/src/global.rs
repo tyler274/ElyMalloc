@@ -8,7 +8,10 @@ use core::alloc::{GlobalAlloc, Layout};
 use core::ptr;
 
 /// Process-wide ElyMalloc. Safe to use as `#[global_allocator]` on
-/// `wasm32-unknown-unknown` and `wasm32-wasip1` with no C toolchain.
+/// `wasm32-unknown-unknown` and `wasm32-wasip1` with no C toolchain, and as a
+/// `core::alloc::Allocator` handle (with `--features allocator-api` on Rust
+/// 1.100+).
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ElyMalloc;
 
 unsafe impl GlobalAlloc for ElyMalloc {

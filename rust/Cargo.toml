@@ -18,8 +18,6 @@ exclude = ["crates/elymalloc-uefi-smoke"]
 version = "3.7.2"
 edition = "2021"
 license = "MIT"
-authors = ["ElyMalloc contributors"]
-description = "ElyMalloc: pure-Rust rewrite of mimalloc with a C ABI drop-in"
 
 [workspace.dependencies]
 libc = { version = "0.2", default-features = false }

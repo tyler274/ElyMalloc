@@ -85,6 +85,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 pub mod alloc;
+pub mod allocator;
 pub mod arena;
 mod bin;
 #[cfg(test)]
@@ -238,6 +239,7 @@ pub use alloc::{
     strndup, ufree, umalloc, urealloc, urealloc_aligned, usable_size, uzalloc, valloc,
     wmalloc_small, wzalloc_small, VERSION,
 };
+pub use allocator::{ArenaAlloc, HeapAlloc};
 pub use arena::{self as mi_arena, Arena};
 pub use global::ElyMalloc;
 pub use heap::{

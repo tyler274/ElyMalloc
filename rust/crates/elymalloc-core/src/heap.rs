@@ -84,7 +84,8 @@ unsafe fn sync_page_preserve(h: *mut ThreadHeap, page: *mut Page) {
     if !h.is_null() && !page.is_null() {
         let owner = (*h).owner;
         if !owner.is_null() && (*owner).magic == HEAP_MAGIC {
-            (*page).debug_fill_preserve = (*owner).debug_fill_preserve.min(u32::MAX as usize) as u32;
+            (*page).debug_fill_preserve =
+                (*owner).debug_fill_preserve.min(u32::MAX as usize) as u32;
         }
     }
 }
@@ -1341,7 +1342,6 @@ pub unsafe fn theap_get_default() -> *mut Theap {
 }
 
 /// `mi_heap_area_t`: one page as seen by `mi_heap_visit_blocks`.
-#[repr(C)]
 /// Layout-compatible with C `mi_heap_area_t`.
 #[repr(C)]
 pub struct HeapArea {

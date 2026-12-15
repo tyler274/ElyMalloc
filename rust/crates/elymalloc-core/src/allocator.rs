@@ -1,0 +1,1010 @@
+//! Scoped allocator handles and `core::alloc::Allocator` integration.
+//!
+//! Provides:
+//! - [`ElyMalloc`]: process-wide allocator handle (implements `GlobalAlloc` and,
+//!   with `--features allocator-api` on Rust 1.100+, `core::alloc::Allocator`).
+//! - [`HeapAlloc`]: RAII first-class [`Heap`](crate::Heap) handle suitable for
+//!   isolated subsystem heaps (`Box::new_in`, `Vec::new_in`).
+//! - [`ArenaAlloc`]: RAII exclusive [`Arena`](crate::Arena) + [`Heap`](crate::Heap)
+//!   handle backed by either an OS reservation or caller-owned contiguous memory
+//!   (e.g. kernel DMA buffers or bounded UEFI pools). Allocations never escape
+//!   the arena and return OOM cleanly on exhaustion.
+//!
+//! All always-on `MI_SECURE` mitigations remain active: returned slice lengths
+//! match the exact requested `layout.size()` so callers never overwrite the
+//! 8-byte `{canary, delta}` trailer or `0xDE` slack fill.
+
+use crate::alloc as mi;
+use crate::arena::{self, Arena};
+use crate::global::ElyMalloc;
+use crate::heap::{self, Heap};
+use crate::page;
+use crate::page_map;
+use core::alloc::Layout;
+use core::mem::ManuallyDrop;
+use core::num::NonZeroUsize;
+use core::ptr::{self, NonNull};
+
+#[cfg(feature = "allocator-api")]
+use core::alloc::{AllocError, Allocator};
+
+/// Standard `core::mem::DropGuard` when `--features allocator-api` (Rust 1.100+)
+/// is enabled, or an API-identical zero-cost `no_std` fallback on Rust 1.99.x.
+#[cfg(feature = "allocator-api")]
+pub(crate) use core::mem::DropGuard;
+
+#[cfg(not(feature = "allocator-api"))]
+#[must_use = "DropGuard executes its cleanup immediately if dropped without binding"]
+pub(crate) struct DropGuard<T, F: FnOnce(T)> {
+    value: ManuallyDrop<T>,
+    f: ManuallyDrop<F>,
+}
+
+#[cfg(not(feature = "allocator-api"))]
+impl<T, F: FnOnce(T)> DropGuard<T, F> {
+    #[inline]
+    pub(crate) fn new(value: T, f: F) -> Self {
+        Self {
+            value: ManuallyDrop::new(value),
+            f: ManuallyDrop::new(f),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn dismiss(guard: Self) -> T {
+        let mut guard = ManuallyDrop::new(guard);
+        // SAFETY: `guard` is wrapped in `ManuallyDrop`, so `Drop` will not run.
+        // We move out `value` and drop `f` exactly once.
+        unsafe {
+            ManuallyDrop::drop(&mut guard.f);
+            ManuallyDrop::take(&mut guard.value)
+        }
+    }
+}
+
+#[cfg(not(feature = "allocator-api"))]
+impl<T, F: FnOnce(T)> Drop for DropGuard<T, F> {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: `drop` runs at most once; neither field is touched again.
+        let value = unsafe { ManuallyDrop::take(&mut self.value) };
+        let f = unsafe { ManuallyDrop::take(&mut self.f) };
+        f(value);
+    }
+}
+
+/// Strict-provenance dangling pointer aligned to `layout.align()` for ZSTs.
+#[inline]
+pub(crate) fn layout_dangling(layout: Layout) -> NonNull<u8> {
+    // SAFETY: `Layout::align()` is guaranteed to be a non-zero power of two.
+    let align = unsafe { NonZeroUsize::new_unchecked(layout.align()) };
+    NonNull::without_provenance(align)
+}
+
+#[inline]
+unsafe fn raw_alloc_with(
+    layout: Layout,
+    zeroed: bool,
+    alloc_fn: impl FnOnce(usize, usize) -> *mut u8,
+) -> Option<NonNull<[u8]>> {
+    let size = layout.size();
+    if size == 0 {
+        return Some(NonNull::slice_from_raw_parts(layout_dangling(layout), 0));
+    }
+    let p = alloc_fn(size, layout.align());
+    let nn = NonNull::new(p)?;
+    if zeroed {
+        crate::mem::zero_user(nn.as_ptr(), size);
+    }
+    // Byte-exact slice length preserves the MI_SECURE 8-byte `{canary, delta}`
+    // trailer placed immediately at `p + size`.
+    Some(NonNull::slice_from_raw_parts(nn, size))
+}
+
+#[inline]
+unsafe fn raw_dealloc(ptr: NonNull<u8>, layout: Layout) {
+    if layout.size() != 0 {
+        mi::free(ptr.as_ptr());
+    }
+}
+
+#[inline]
+unsafe fn raw_grow_with(
+    ptr: NonNull<u8>,
+    old_layout: Layout,
+    new_layout: Layout,
+    zeroed: bool,
+    alloc_fn: impl FnOnce(usize, usize) -> *mut u8,
+) -> Option<NonNull<[u8]>> {
+    debug_assert!(
+        new_layout.size() >= old_layout.size(),
+        "`new_layout.size()` must be greater than or equal to `old_layout.size()`"
+    );
+    let old_size = old_layout.size();
+    let new_size = new_layout.size();
+    if old_size == 0 {
+        return raw_alloc_with(new_layout, zeroed, alloc_fn);
+    }
+    let aligned_ok = ptr.as_ptr().addr() & (new_layout.align() - 1) == 0;
+    if new_size == old_size && aligned_ok {
+        return Some(NonNull::slice_from_raw_parts(ptr, new_size));
+    }
+    if aligned_ok && page::try_realloc_in_place(ptr.as_ptr(), new_size) {
+        if zeroed && new_size > old_size {
+            crate::mem::zero_user(ptr.as_ptr().add(old_size), new_size - old_size);
+        }
+        return Some(NonNull::slice_from_raw_parts(ptr, new_size));
+    }
+    let new_slice = raw_alloc_with(new_layout, false, alloc_fn)?;
+    let dst = new_slice.as_ptr().cast::<u8>();
+    ptr::copy_nonoverlapping(ptr.as_ptr(), dst, old_size);
+    if zeroed && new_size > old_size {
+        crate::mem::zero_user(dst.add(old_size), new_size - old_size);
+    }
+    mi::free(ptr.as_ptr());
+    Some(new_slice)
+}
+
+#[inline]
+unsafe fn raw_shrink_with(
+    ptr: NonNull<u8>,
+    old_layout: Layout,
+    new_layout: Layout,
+    alloc_fn: impl FnOnce(usize, usize) -> *mut u8,
+) -> Option<NonNull<[u8]>> {
+    debug_assert!(
+        new_layout.size() <= old_layout.size(),
+        "`new_layout.size()` must be smaller than or equal to `old_layout.size()`"
+    );
+    let old_size = old_layout.size();
+    let new_size = new_layout.size();
+    if new_size == 0 {
+        if old_size != 0 {
+            mi::free(ptr.as_ptr());
+        }
+        return Some(NonNull::slice_from_raw_parts(
+            layout_dangling(new_layout),
+            0,
+        ));
+    }
+    let aligned_ok = ptr.as_ptr().addr() & (new_layout.align() - 1) == 0;
+    if new_size == old_size && aligned_ok {
+        return Some(NonNull::slice_from_raw_parts(ptr, new_size));
+    }
+    if aligned_ok {
+        let pg = page_map::get(ptr.as_ptr());
+        let usable = mi::usable_size(ptr.as_ptr());
+        if !pg.is_null()
+            && (*pg).magic == page::PAGE_MAGIC
+            && page::realloc_is_in_place(pg, usable, new_size)
+        {
+            page::shrink_in_place(pg, ptr.as_ptr(), new_size, usable);
+            if page::try_realloc_in_place(ptr.as_ptr(), new_size) {
+                return Some(NonNull::slice_from_raw_parts(ptr, new_size));
+            }
+        }
+    }
+    if let Some(new_slice) = raw_alloc_with(new_layout, false, alloc_fn) {
+        let dst = new_slice.as_ptr().cast::<u8>();
+        ptr::copy_nonoverlapping(ptr.as_ptr(), dst, new_size);
+        mi::free(ptr.as_ptr());
+        return Some(new_slice);
+    }
+    // OOM fallback (e.g. saturated ArenaAlloc): shrink in-place when alignment
+    // is already satisfied so shrinking never fails unnecessarily.
+    if aligned_ok && page::try_realloc_in_place(ptr.as_ptr(), new_size) {
+        return Some(NonNull::slice_from_raw_parts(ptr, new_size));
+    }
+    None
+}
+
+impl ElyMalloc {
+    /// Fallible layout allocation matching [`core::alloc::Allocator::allocate`].
+    #[inline]
+    pub fn allocate_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        unsafe { raw_alloc_with(layout, false, |sz, al| mi::malloc_aligned(sz, al)) }
+    }
+
+    /// Fallible zeroed layout allocation matching [`core::alloc::Allocator::allocate_zeroed`].
+    #[inline]
+    pub fn allocate_zeroed_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        unsafe { raw_alloc_with(layout, true, |sz, al| mi::malloc_aligned(sz, al)) }
+    }
+
+    /// Deallocate a block obtained from [`ElyMalloc::allocate_raw`] (ZST is a no-op).
+    #[inline]
+    pub unsafe fn deallocate_raw(&self, ptr: NonNull<u8>, layout: Layout) {
+        raw_dealloc(ptr, layout);
+    }
+
+    /// Grow an allocation from `old_layout` to `new_layout`, preserving `old_layout.size()` bytes.
+    #[inline]
+    pub unsafe fn grow_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        raw_grow_with(ptr, old_layout, new_layout, false, |sz, al| {
+            mi::malloc_aligned(sz, al)
+        })
+    }
+
+    /// Grow an allocation and zero the newly added tail `[old_layout.size()..new_layout.size()]`.
+    #[inline]
+    pub unsafe fn grow_zeroed_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        raw_grow_with(ptr, old_layout, new_layout, true, |sz, al| {
+            mi::malloc_aligned(sz, al)
+        })
+    }
+
+    /// Shrink an allocation from `old_layout` to `new_layout`, preserving `new_layout.size()` bytes.
+    #[inline]
+    pub unsafe fn shrink_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        raw_shrink_with(ptr, old_layout, new_layout, |sz, al| {
+            mi::malloc_aligned(sz, al)
+        })
+    }
+}
+
+#[cfg(feature = "allocator-api")]
+unsafe impl Allocator for ElyMalloc {
+    #[inline]
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_zeroed_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.deallocate_raw(ptr, layout);
+    }
+
+    #[inline]
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.grow_raw(ptr, old_layout, new_layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn grow_zeroed(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.grow_zeroed_raw(ptr, old_layout, new_layout)
+            .ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.shrink_raw(ptr, old_layout, new_layout)
+            .ok_or(AllocError)
+    }
+}
+
+/// Scoped RAII first-class [`Heap`] handle for isolated subsystem allocations.
+///
+/// Operations on `HeapAlloc` synchronize via the underlying `Heap`'s spinlock,
+/// and deallocation is safe from any thread or CPU. Dropping `HeapAlloc` calls
+/// [`heap::heap_delete`] so any forgotten allocations safely migrate to the
+/// main heap without use-after-free; call [`HeapAlloc::destroy`] for bulk
+/// unmapping when all allocations are known to be dead.
+pub struct HeapAlloc {
+    heap: NonNull<Heap>,
+}
+
+// SAFETY: `Heap` synchronizes all allocation/collect/delete paths with an
+// internal IRQ-safe `SpinLock`, and `mi::free` supports remote cross-thread
+// / cross-CPU frees.
+unsafe impl Send for HeapAlloc {}
+unsafe impl Sync for HeapAlloc {}
+
+impl core::fmt::Debug for HeapAlloc {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HeapAlloc")
+            .field("heap", &self.heap)
+            .finish()
+    }
+}
+
+impl HeapAlloc {
+    /// Create a fresh first-class ElyMalloc heap.
+    pub fn new() -> Option<Self> {
+        let h = unsafe { heap::heap_new() };
+        NonNull::new(h).map(|heap| Self { heap })
+    }
+
+    /// Raw pointer to the underlying [`Heap`].
+    #[inline]
+    pub fn as_ptr(&self) -> *mut Heap {
+        self.heap.as_ptr()
+    }
+
+    /// True if `ptr` belongs to a live page owned by this heap.
+    ///
+    /// Only inspects the page-map entry for `ptr`'s address and never
+    /// dereferences `ptr`.
+    #[inline]
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    pub fn contains(&self, ptr: *const u8) -> bool {
+        unsafe { heap::heap_contains(self.heap.as_ptr(), ptr) }
+    }
+
+    /// Reclaim free pages in this heap (`force = true` flushes immediately).
+    #[inline]
+    pub fn collect(&self, force: bool) {
+        unsafe { heap::heap_collect(self.heap.as_ptr(), force) }
+    }
+
+    /// Bind NUMA node preference for future pages allocated by this heap.
+    #[inline]
+    pub fn set_numa_affinity(&self, numa_node: i32) {
+        unsafe { heap::heap_set_numa_affinity(self.heap.as_ptr(), numa_node) }
+    }
+
+    /// Configured NUMA node affinity (`-1` if unset).
+    #[inline]
+    pub fn numa_node(&self) -> i32 {
+        unsafe { heap::heap_numa_node(self.heap.as_ptr()) }
+    }
+
+    /// Temporarily make this heap's inner theap the current thread's default
+    /// for the duration of `f`, restoring the previous default via [`DropGuard`]
+    /// even on unwind / early return.
+    ///
+    /// # Safety
+    /// No other thread may concurrently mutate this heap's inner theap while
+    /// it is installed as the current thread's default.
+    pub unsafe fn with_default<R>(&self, f: impl FnOnce() -> R) -> R {
+        let th = heap::heap_theap(self.heap.as_ptr());
+        let prev = heap::theap_set_default(th);
+        let _restore = DropGuard::new(prev, |old| {
+            let _ = heap::theap_set_default(old);
+        });
+        f()
+    }
+
+    /// Fallible layout allocation from this heap.
+    #[inline]
+    pub fn allocate_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        unsafe { raw_alloc_with(layout, false, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
+    }
+
+    /// Fallible zeroed layout allocation from this heap.
+    #[inline]
+    pub fn allocate_zeroed_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        unsafe { raw_alloc_with(layout, true, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
+    }
+
+    /// Deallocate a block allocated from this heap (ZST is a no-op).
+    #[inline]
+    pub unsafe fn deallocate_raw(&self, ptr: NonNull<u8>, layout: Layout) {
+        raw_dealloc(ptr, layout);
+    }
+
+    /// Grow an allocation within this heap.
+    #[inline]
+    pub unsafe fn grow_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        raw_grow_with(ptr, old_layout, new_layout, false, |sz, al| {
+            heap::heap_malloc_aligned(h, sz, al)
+        })
+    }
+
+    /// Grow an allocation within this heap and zero `[old_layout.size()..new_layout.size()]`.
+    #[inline]
+    pub unsafe fn grow_zeroed_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        raw_grow_with(ptr, old_layout, new_layout, true, |sz, al| {
+            heap::heap_malloc_aligned(h, sz, al)
+        })
+    }
+
+    /// Shrink an allocation within this heap.
+    #[inline]
+    pub unsafe fn shrink_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        raw_shrink_with(ptr, old_layout, new_layout, |sz, al| {
+            heap::heap_malloc_aligned(h, sz, al)
+        })
+    }
+
+    /// Bulk-unmap every page belonging to this heap and free the heap handle.
+    ///
+    /// # Safety
+    /// Every allocation obtained from this heap must be dead and never accessed
+    /// or freed afterwards.
+    pub unsafe fn destroy(self) {
+        let this = ManuallyDrop::new(self);
+        heap::heap_destroy(this.heap.as_ptr());
+    }
+}
+
+impl Drop for HeapAlloc {
+    fn drop(&mut self) {
+        unsafe {
+            heap::heap_delete(self.heap.as_ptr());
+        }
+    }
+}
+
+#[cfg(feature = "allocator-api")]
+unsafe impl Allocator for HeapAlloc {
+    #[inline]
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_zeroed_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.deallocate_raw(ptr, layout);
+    }
+
+    #[inline]
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.grow_raw(ptr, old_layout, new_layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn grow_zeroed(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.grow_zeroed_raw(ptr, old_layout, new_layout)
+            .ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.shrink_raw(ptr, old_layout, new_layout)
+            .ok_or(AllocError)
+    }
+}
+
+/// Scoped RAII exclusive [`Arena`] + [`Heap`] handle for isolated DMA,
+/// kernel-subsystem, or fixed-budget UEFI/userspace allocations.
+///
+/// Pages are carved strictly from the backing arena and never fall back to the
+/// global OS allocator on exhaustion (`allocate` returns `None` / `Err(AllocError)`).
+pub struct ArenaAlloc {
+    arena: NonNull<Arena>,
+    heap: NonNull<Heap>,
+}
+
+// SAFETY: `Arena::alloc` uses an atomic bump cursor, `Heap` synchronizes via
+// its internal IRQ-safe `SpinLock`, and `mi::free` is thread/CPU-safe.
+unsafe impl Send for ArenaAlloc {}
+unsafe impl Sync for ArenaAlloc {}
+
+impl core::fmt::Debug for ArenaAlloc {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ArenaAlloc")
+            .field("arena", &self.arena)
+            .field("heap", &self.heap)
+            .finish()
+    }
+}
+
+impl ArenaAlloc {
+    /// Reserve an OS-backed exclusive arena of `size` bytes (rounded up to
+    /// [`SLICE_SIZE`](crate::SLICE_SIZE)) and attach an exclusive heap.
+    ///
+    /// Uses [`DropGuard`] to unmap the reserved arena automatically if heap
+    /// creation fails.
+    pub fn reserve(size: usize, commit: bool, allow_large: bool) -> Option<Self> {
+        let a = unsafe { arena::reserve(size, commit, allow_large, true) };
+        let arena = NonNull::new(a)?;
+        let arena_guard = DropGuard::new(arena, |a| unsafe {
+            arena::destroy_owned(a.as_ptr());
+        });
+        let h = unsafe { heap::heap_new_in_arena(arena.as_ptr()) };
+        let heap = NonNull::new(h)?;
+        let arena = DropGuard::dismiss(arena_guard);
+        Some(Self { arena, heap })
+    }
+
+    /// Wrap caller-owned contiguous memory `[start, start + size)` (e.g. a DMA
+    /// buffer, UEFI pool, or static kernel region) as an exclusive arena.
+    ///
+    /// ElyMalloc never unmaps caller-managed memory. `start + size` must cover
+    /// at least one [`SLICE_SIZE`](crate::SLICE_SIZE)-aligned 64 KiB slice.
+    ///
+    /// # Safety
+    /// `[start, start + size)` must be valid, writable (or committable if
+    /// `!is_committed`), exclusively available to this arena for the lifetime
+    /// of all allocations taken from it.
+    pub unsafe fn manage(
+        start: *mut u8,
+        size: usize,
+        is_committed: bool,
+        is_zero: bool,
+        numa_node: i32,
+    ) -> Option<Self> {
+        let a = arena::manage(start, size, is_committed, false, is_zero, numa_node, true);
+        let arena = NonNull::new(a)?;
+        let arena_guard = DropGuard::new(arena, |a| {
+            arena::invalidate(a.as_ptr());
+        });
+        let h = heap::heap_new_in_arena(arena.as_ptr());
+        let heap = NonNull::new(h)?;
+        let arena = DropGuard::dismiss(arena_guard);
+        Some(Self { arena, heap })
+    }
+
+    /// Raw pointer to the underlying [`Arena`].
+    #[inline]
+    pub fn arena_ptr(&self) -> *mut Arena {
+        self.arena.as_ptr()
+    }
+
+    /// Raw pointer to the underlying exclusive [`Heap`].
+    #[inline]
+    pub fn heap_ptr(&self) -> *mut Heap {
+        self.heap.as_ptr()
+    }
+
+    /// Backing slice-aligned base pointer and usable byte capacity.
+    #[inline]
+    pub fn area(&self) -> (*mut u8, usize) {
+        let mut size = 0usize;
+        let base = arena::area(self.arena.as_ptr(), &raw mut size);
+        (base, size)
+    }
+
+    /// True if `ptr` lies inside this arena's backing address range.
+    #[inline]
+    pub fn contains(&self, ptr: *const u8) -> bool {
+        arena::contains(self.arena.as_ptr(), ptr)
+    }
+
+    /// Reclaim free blocks inside the arena's heap.
+    #[inline]
+    pub fn collect(&self, force: bool) {
+        unsafe { heap::heap_collect(self.heap.as_ptr(), force) }
+    }
+
+    /// Fallible layout allocation strictly from this exclusive arena.
+    #[inline]
+    pub fn allocate_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        unsafe { raw_alloc_with(layout, false, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
+    }
+
+    /// Fallible zeroed layout allocation strictly from this exclusive arena.
+    #[inline]
+    pub fn allocate_zeroed_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        unsafe { raw_alloc_with(layout, true, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
+    }
+
+    /// Deallocate a block allocated from this arena (ZST is a no-op).
+    #[inline]
+    pub unsafe fn deallocate_raw(&self, ptr: NonNull<u8>, layout: Layout) {
+        raw_dealloc(ptr, layout);
+    }
+
+    /// Grow an allocation strictly within this exclusive arena.
+    #[inline]
+    pub unsafe fn grow_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        raw_grow_with(ptr, old_layout, new_layout, false, |sz, al| {
+            heap::heap_malloc_aligned(h, sz, al)
+        })
+    }
+
+    /// Grow an allocation within this arena and zero `[old_layout.size()..new_layout.size()]`.
+    #[inline]
+    pub unsafe fn grow_zeroed_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        raw_grow_with(ptr, old_layout, new_layout, true, |sz, al| {
+            heap::heap_malloc_aligned(h, sz, al)
+        })
+    }
+
+    /// Shrink an allocation strictly within this exclusive arena.
+    #[inline]
+    pub unsafe fn shrink_raw(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        raw_shrink_with(ptr, old_layout, new_layout, |sz, al| {
+            heap::heap_malloc_aligned(h, sz, al)
+        })
+    }
+
+    /// Bulk-destroy all pages in the arena heap and unmap the arena if it was
+    /// OS-reserved (caller-managed arenas are invalidated without unmapping).
+    ///
+    /// # Safety
+    /// Every allocation obtained from this arena must be dead and never
+    /// accessed or freed afterwards.
+    pub unsafe fn destroy(self) {
+        let this = ManuallyDrop::new(self);
+        heap::heap_destroy(this.heap.as_ptr());
+        arena::destroy_owned(this.arena.as_ptr());
+    }
+}
+
+impl Drop for ArenaAlloc {
+    fn drop(&mut self) {
+        unsafe {
+            heap::heap_delete(self.heap.as_ptr());
+        }
+    }
+}
+
+#[cfg(feature = "allocator-api")]
+unsafe impl Allocator for ArenaAlloc {
+    #[inline]
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_zeroed_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        self.deallocate_raw(ptr, layout);
+    }
+
+    #[inline]
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.grow_raw(ptr, old_layout, new_layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn grow_zeroed(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.grow_zeroed_raw(ptr, old_layout, new_layout)
+            .ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.shrink_raw(ptr, old_layout, new_layout)
+            .ok_or(AllocError)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::thread;
+    use std::vec::Vec;
+
+    #[test]
+    fn drop_guard_runs_on_drop_and_skips_on_dismiss() {
+        let ran = AtomicUsize::new(0);
+        {
+            let _g = DropGuard::new(&ran, |c| {
+                c.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        assert_eq!(ran.load(Ordering::Relaxed), 1);
+
+        let g = DropGuard::new(0x1100usize, |_| {
+            ran.fetch_add(10, Ordering::Relaxed);
+        });
+        assert_eq!(DropGuard::dismiss(g), 0x1100);
+        assert_eq!(ran.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn elymalloc_raw_allocator_lifecycle_and_zero_tail() {
+        let a = ElyMalloc;
+
+        // ZST allocation & deallocation.
+        let zst = Layout::from_size_align(0, 64).unwrap();
+        let z = a.allocate_raw(zst).unwrap();
+        assert_eq!(z.len(), 0);
+        assert_eq!(z.as_ptr().cast::<u8>().addr() % 64, 0);
+        unsafe { a.deallocate_raw(z.cast(), zst) };
+
+        // Grow ZST -> non-ZST zeroed.
+        let l1 = Layout::from_size_align(48, 32).unwrap();
+        let b1 = unsafe { a.grow_zeroed_raw(z.cast(), zst, l1).unwrap() };
+        assert_eq!(b1.len(), 48);
+        assert_eq!(b1.as_ptr().cast::<u8>().addr() % 32, 0);
+        unsafe {
+            assert_eq!(mi::usable_size(b1.as_ptr().cast::<u8>()), 48);
+            for i in 0..48 {
+                assert_eq!(*b1.as_ptr().cast::<u8>().add(i), 0);
+                *b1.as_ptr().cast::<u8>().add(i) = (i as u8).wrapping_add(1);
+            }
+        }
+
+        // Grow in-place or across size classes with zeroed tail.
+        let l2 = Layout::from_size_align(512, 64).unwrap();
+        let b2 = unsafe { a.grow_zeroed_raw(b1.cast(), l1, l2).unwrap() };
+        assert_eq!(b2.len(), 512);
+        assert_eq!(b2.as_ptr().cast::<u8>().addr() % 64, 0);
+        unsafe {
+            let p = b2.as_ptr().cast::<u8>();
+            assert_eq!(mi::usable_size(p), 512);
+            for i in 0..48 {
+                assert_eq!(*p.add(i), (i as u8).wrapping_add(1));
+            }
+            for i in 48..512 {
+                assert_eq!(*p.add(i), 0, "grown tail byte {i} not zeroed");
+            }
+        }
+
+        // Shrink preserving prefix & byte-exact MI_SECURE usable_size.
+        let l3 = Layout::from_size_align(33, 16).unwrap();
+        let b3 = unsafe { a.shrink_raw(b2.cast(), l2, l3).unwrap() };
+        assert_eq!(b3.len(), 33);
+        assert_eq!(b3.as_ptr().cast::<u8>().addr() % 16, 0);
+        unsafe {
+            let p = b3.as_ptr().cast::<u8>();
+            assert_eq!(mi::usable_size(p), 33);
+            for i in 0..33 {
+                assert_eq!(*p.add(i), (i as u8).wrapping_add(1));
+            }
+            // Shrink to ZST frees underlying block.
+            let b4 = a.shrink_raw(b3.cast(), l3, zst).unwrap();
+            assert_eq!(b4.len(), 0);
+            a.deallocate_raw(b4.cast(), zst);
+        }
+    }
+
+    #[test]
+    fn heap_alloc_scoped_multithreaded_and_destroy() {
+        let heap = Arc::new(HeapAlloc::new().expect("HeapAlloc::new"));
+        let layout = Layout::from_size_align(128, 32).unwrap();
+        let b = heap.allocate_zeroed_raw(layout).unwrap();
+        let p = b.as_ptr().cast::<u8>();
+        assert!(heap.contains(p));
+        assert_eq!(p.addr() % 32, 0);
+        unsafe {
+            assert_eq!(mi::usable_size(p), 128);
+            ptr::write_bytes(p, 0x5A, 128);
+            let l2 = Layout::from_size_align(384, 64).unwrap();
+            let b2 = heap.grow_zeroed_raw(b.cast(), layout, l2).unwrap();
+            let p2 = b2.as_ptr().cast::<u8>();
+            assert!(heap.contains(p2));
+            for i in 0..128 {
+                assert_eq!(*p2.add(i), 0x5A);
+            }
+            for i in 128..384 {
+                assert_eq!(*p2.add(i), 0);
+            }
+            heap.deallocate_raw(b2.cast(), l2);
+        }
+
+        // Cross-thread allocations + remote frees on shared `HeapAlloc`.
+        let mut threads = Vec::new();
+        for tid in 0..4u8 {
+            let h = Arc::clone(&heap);
+            threads.push(thread::spawn(move || {
+                let mut live = Vec::new();
+                for i in 0..32usize {
+                    let l = Layout::from_size_align((i % 7 + 1) * 24, 16).unwrap();
+                    let s = h.allocate_raw(l).unwrap();
+                    unsafe {
+                        ptr::write_bytes(s.as_ptr().cast::<u8>(), tid ^ (i as u8), l.size());
+                    }
+                    live.push((s, l));
+                }
+                for (s, l) in live {
+                    unsafe { h.deallocate_raw(s.cast(), l) };
+                }
+            }));
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
+        heap.collect(true);
+
+        // Explicit bulk destroy.
+        let owned = Arc::try_unwrap(heap).expect("single owner");
+        unsafe { owned.destroy() };
+    }
+
+    #[test]
+    fn arena_alloc_exclusive_reserve_oom_and_managed_buffer() {
+        // 1. OS-reserved exclusive arena with strict OOM boundary.
+        let arena = ArenaAlloc::reserve(256 * 1024, true, false).expect("ArenaAlloc::reserve");
+        let (base, cap) = arena.area();
+        assert!(!base.is_null() && cap >= 256 * 1024);
+
+        let l = Layout::from_size_align(64, 16).unwrap();
+        let first = arena.allocate_zeroed_raw(l).unwrap();
+        let fp = first.as_ptr().cast::<u8>();
+        assert!(arena.contains(fp));
+        unsafe {
+            ptr::write_bytes(fp, 0xA5, 64);
+            // Oversized grow beyond the 256 KiB exclusive arena must fail cleanly
+            // without escaping to global OS mmap or corrupting `first`.
+            let huge = Layout::from_size_align(512 * 1024, 16).unwrap();
+            assert!(arena.grow_raw(first.cast(), l, huge).is_none());
+            for i in 0..64 {
+                assert_eq!(*fp.add(i), 0xA5);
+            }
+            // In-place shrink still succeeds.
+            let smaller = Layout::from_size_align(24, 16).unwrap();
+            let shrunk = arena.shrink_raw(first.cast(), l, smaller).unwrap();
+            assert_eq!(shrunk.len(), 24);
+            assert!(arena.contains(shrunk.as_ptr().cast::<u8>()));
+            arena.deallocate_raw(shrunk.cast(), smaller);
+            arena.destroy();
+        }
+
+        // 2. Caller-managed DMA-style contiguous buffer (strict provenance).
+        let buf_size = 512 * 1024;
+        let mapping = crate::os::Mapping::aligned(buf_size, crate::SLICE_SIZE).expect("backing");
+        let managed =
+            unsafe { ArenaAlloc::manage(mapping.as_ptr(), buf_size, true, true, -1).unwrap() };
+        let ml = Layout::from_size_align(96, 32).unwrap();
+        let mb = managed.allocate_zeroed_raw(ml).unwrap();
+        let mp = mb.as_ptr().cast::<u8>();
+        assert!(managed.contains(mp));
+        assert!(mp.addr() >= mapping.as_ptr().addr());
+        assert!(mp.addr() < mapping.as_ptr().addr() + buf_size);
+        unsafe {
+            managed.deallocate_raw(mb.cast(), ml);
+            managed.destroy();
+        }
+        drop(mapping);
+    }
+
+    #[cfg(feature = "allocator-api")]
+    #[test]
+    fn std_allocator_trait_box_and_vec_in_elymalloc_heap_and_arena() {
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+
+        fn exercise_allocator<A: Allocator>(alloc: &A) {
+            // Box::new_in
+            let b = Box::new_in([0xCAFE_BABEu32; 16], alloc);
+            assert_eq!(b[0], 0xCAFE_BABE);
+            assert_eq!(b[15], 0xCAFE_BABE);
+            drop(b);
+
+            // Vec::new_in with fallible try_reserve, grow, and shrink_to_fit.
+            let mut v: Vec<u64, &A> = Vec::new_in(alloc);
+            v.try_reserve(128).expect("try_reserve");
+            for i in 0..128u64 {
+                v.push(i * 3 + 1);
+            }
+            assert_eq!(v.len(), 128);
+            assert_eq!(v[127], 127 * 3 + 1);
+            v.truncate(16);
+            v.shrink_to_fit();
+            assert_eq!(v.len(), 16);
+            assert_eq!(v[15], 15 * 3 + 1);
+
+            // Direct Allocator trait methods (allocate, allocate_zeroed, grow, grow_zeroed, shrink, deallocate).
+            let l1 = Layout::from_size_align(40, 16).unwrap();
+            let p1 = alloc.allocate_zeroed(l1).unwrap();
+            assert_eq!(p1.len(), 40);
+            unsafe {
+                ptr::write_bytes(p1.as_ptr().cast::<u8>(), 0x7E, 40);
+                let l2 = Layout::from_size_align(200, 32).unwrap();
+                let p2 = alloc.grow_zeroed(p1.cast(), l1, l2).unwrap();
+                assert_eq!(p2.len(), 200);
+                for i in 0..40 {
+                    assert_eq!(*p2.as_ptr().cast::<u8>().add(i), 0x7E);
+                }
+                for i in 40..200 {
+                    assert_eq!(*p2.as_ptr().cast::<u8>().add(i), 0);
+                }
+                let l3 = Layout::from_size_align(32, 16).unwrap();
+                let p3 = alloc.shrink(p2.cast(), l2, l3).unwrap();
+                assert_eq!(p3.len(), 32);
+                alloc.deallocate(p3.cast(), l3);
+            }
+        }
+
+        // 1. Global ElyMalloc
+        exercise_allocator(&ElyMalloc);
+
+        // 2. Scoped HeapAlloc
+        let heap = HeapAlloc::new().expect("HeapAlloc");
+        exercise_allocator(&heap);
+        unsafe { heap.destroy() };
+
+        // 3. Exclusive ArenaAlloc + fallible Vec::try_reserve OOM
+        let arena = ArenaAlloc::reserve(512 * 1024, true, false).expect("ArenaAlloc");
+        exercise_allocator(&arena);
+        let mut oom_vec: Vec<u8, &ArenaAlloc> = Vec::new_in(&arena);
+        assert!(
+            oom_vec.try_reserve(2 * 1024 * 1024).is_err(),
+            "exclusive ArenaAlloc must fail try_reserve cleanly on OOM"
+        );
+        drop(oom_vec);
+        unsafe { arena.destroy() };
+    }
+}
