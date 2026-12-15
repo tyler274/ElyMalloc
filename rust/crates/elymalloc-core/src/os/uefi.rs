@@ -423,62 +423,7 @@ unsafe fn collect_entropy(bs: Option<*mut EfiBootServices>) -> u64 {
 }
 
 fn hw_entropy() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        let mut acc: u64 = 0;
-        // CPUID leaf 1 ECX bit 30 indicates RDRAND support (integer-only, no SSE).
-        let leaf1 = core::arch::x86_64::__cpuid(1);
-        if (leaf1.ecx & (1 << 30)) != 0 {
-            let mut tries = 0u32;
-            while tries < 10 {
-                let val: u64;
-                let ok: u8;
-                unsafe {
-                    core::arch::asm!(
-                        "rdrand {val}",
-                        "setc {ok}",
-                        val = out(reg) val,
-                        ok = out(reg_byte) ok,
-                        options(nomem, nostack),
-                    );
-                }
-                if ok != 0 {
-                    acc ^= val;
-                    break;
-                }
-                tries += 1;
-            }
-        }
-        // Always mix RDTSC as fallback / whitening.
-        let lo: u32;
-        let hi: u32;
-        unsafe {
-            core::arch::asm!(
-                "rdtsc",
-                out("eax") lo,
-                out("edx") hi,
-                options(nomem, nostack, preserves_flags),
-            );
-        }
-        let tsc = ((hi as u64) << 32) | (lo as u64);
-        acc ^ tsc
-    }
-    #[cfg(target_arch = "aarch64")]
-    {
-        let cntvct: u64;
-        unsafe {
-            core::arch::asm!(
-                "mrs {cnt}, cntvct_el0",
-                cnt = out(reg) cntvct,
-                options(nomem, nostack, preserves_flags),
-            );
-        }
-        cntvct
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
-    {
-        0
-    }
+    crate::hw::hardware_entropy_u64()
 }
 
 unsafe fn uefi_alloc_raw(bs: *mut EfiBootServices, pages: usize) -> Option<u64> {

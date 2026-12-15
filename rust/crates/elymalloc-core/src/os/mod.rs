@@ -123,6 +123,8 @@ pub(crate) fn mix_rng(mix: u64) {
 #[inline]
 pub fn init() {
     HostPlatform::init();
+    #[cfg(not(kani))]
+    mix_rng(crate::hw::hardware_entropy_u64());
 }
 
 #[inline]
