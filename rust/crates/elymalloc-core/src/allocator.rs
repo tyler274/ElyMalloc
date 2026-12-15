@@ -82,7 +82,7 @@ pub(crate) fn layout_dangling(layout: Layout) -> NonNull<u8> {
 }
 
 #[inline]
-unsafe fn raw_alloc_with(
+pub(crate) unsafe fn raw_alloc_with(
     layout: Layout,
     zeroed: bool,
     alloc_fn: impl FnOnce(usize, usize) -> *mut u8,
@@ -102,10 +102,19 @@ unsafe fn raw_alloc_with(
 }
 
 #[inline]
-unsafe fn raw_dealloc(ptr: NonNull<u8>, layout: Layout) {
+pub(crate) unsafe fn raw_dealloc_with(
+    ptr: NonNull<u8>,
+    layout: Layout,
+    free_fn: impl FnOnce(*mut u8),
+) {
     if layout.size() != 0 {
-        mi::free(ptr.as_ptr());
+        free_fn(ptr.as_ptr());
     }
+}
+
+#[inline]
+unsafe fn raw_dealloc(ptr: NonNull<u8>, layout: Layout) {
+    raw_dealloc_with(ptr, layout, |p| mi::free(p));
 }
 
 #[inline]

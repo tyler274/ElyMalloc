@@ -2,7 +2,8 @@
 //! (`ElyMalloc`, `HeapAlloc`, `ArenaAlloc`) contracts, `DropGuard` RAII
 //! discipline, and managed-arena slice alignment arithmetic.
 
-use crate::allocator::{layout_dangling, DropGuard};
+use crate::allocator::{layout_dangling, raw_alloc_with, raw_dealloc_with, DropGuard};
+#[cfg(test)]
 use crate::global::ElyMalloc;
 use crate::{align_up, SLICE_SIZE};
 use core::alloc::Layout;
@@ -51,6 +52,14 @@ mod tests {
             unsafe {
                 ElyMalloc.deallocate_raw(s.cast(), layout);
                 ElyMalloc.deallocate_raw(sz.cast(), layout);
+                let direct = raw_alloc_with(layout, false, |_, _| {
+                    unreachable!("ZST must not invoke backing allocator")
+                })
+                .unwrap();
+                assert_eq!(direct.len(), 0);
+                raw_dealloc_with(direct.cast(), layout, |_| {
+                    unreachable!("ZST must not invoke free")
+                });
             }
         }
     }
@@ -128,15 +137,34 @@ mod kani_proofs {
         let d = layout_dangling(layout);
         assert_eq!(d.addr().get() & (align - 1), 0);
 
-        let s = ElyMalloc.allocate_raw(layout).unwrap();
+        // Prove mathematically that ZST allocate / allocate_zeroed / deallocate
+        // never invoke the backing allocator or `free` (keeping CBMC free of
+        // `crate::init` / `bin::build_bin_sizes`).
+        let s = unsafe {
+            raw_alloc_with(layout, false, |_, _| {
+                unreachable!("ZST allocate must not call backing allocator")
+            })
+        }
+        .unwrap();
         assert_eq!(s.len(), 0);
         assert_eq!(s.as_ptr().cast::<u8>().addr() & (align - 1), 0);
 
-        let sz = ElyMalloc.allocate_zeroed_raw(layout).unwrap();
+        let sz = unsafe {
+            raw_alloc_with(layout, true, |_, _| {
+                unreachable!("ZST allocate_zeroed must not call backing allocator")
+            })
+        }
+        .unwrap();
         assert_eq!(sz.len(), 0);
+        assert_eq!(sz.as_ptr().cast::<u8>().addr() & (align - 1), 0);
+
         unsafe {
-            ElyMalloc.deallocate_raw(s.cast(), layout);
-            ElyMalloc.deallocate_raw(sz.cast(), layout);
+            raw_dealloc_with(s.cast(), layout, |_| {
+                unreachable!("ZST deallocate must not call free")
+            });
+            raw_dealloc_with(sz.cast(), layout, |_| {
+                unreachable!("ZST deallocate must not call free")
+            });
         }
     }
 
