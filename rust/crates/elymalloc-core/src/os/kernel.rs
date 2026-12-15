@@ -37,7 +37,7 @@ use super::platform::{
 use crate::align_up;
 use core::ffi::c_void;
 use core::ptr;
-use core::sync::atomic::{AtomicI32, AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering};
 
 /// Architectural base page size (4 KiB on `x86_64` and `aarch64`).
 pub const KERNEL_PAGE_SIZE: usize = 4096;
@@ -238,6 +238,7 @@ impl CpuTlsSlots {
     }
 }
 
+static HOOKS_CLAIMED: AtomicBool = AtomicBool::new(false);
 static HOOKS: AtomicPtr<KernelHooks> = AtomicPtr::new(ptr::null_mut());
 static VA_BASE: AtomicUsize = AtomicUsize::new(0);
 static VA_WINDOW: AtomicUsize = AtomicUsize::new((1usize << 47) - 1);
@@ -252,28 +253,34 @@ static EARLY_POOL: StaticPagePool<EARLY_BOOT_PAGES, KERNEL_PAGE_SIZE> = StaticPa
 /// is ready, transitioning seamlessly from the early-boot static pool to full
 /// sharded kernel slices.
 ///
+/// Publishes `VA_BASE` and `VA_WINDOW` strictly *before* the `Release` store
+/// to `HOOKS` so SMP APs spinning on [`is_vmm_ready`] (`Acquire`) are
+/// guaranteed to observe the finalized VA window.
+///
 /// Returns `true` if installed, or `false` if hooks were already registered.
 pub fn install_hooks(hooks: &'static KernelHooks) -> bool {
-    let raw = (&raw const *hooks).cast_mut();
-    if HOOKS
-        .compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire)
+    if HOOKS_CLAIMED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         return false;
     }
-    VA_BASE.store(hooks.va_base, Ordering::Release);
+    VA_BASE.store(hooks.va_base, Ordering::Relaxed);
     let bits = hooks.va_bits.clamp(32, 47);
     let window = if bits >= usize::BITS as usize {
         usize::MAX
     } else {
         (1usize << bits) - 1
     };
-    VA_WINDOW.store(window, Ordering::Release);
+    VA_WINDOW.store(window, Ordering::Relaxed);
 
     let extra_seed = hooks.entropy_seed.map(|f| f()).unwrap_or(0);
     mix_rng(splitmix64(
-        hw_entropy() ^ extra_seed ^ (hooks.va_base as u64) ^ (current_cpu_id() as u64),
+        hw_entropy() ^ extra_seed ^ (hooks.va_base as u64) ^ ((hooks.cpu_id)() as u64),
     ));
+
+    let raw = (&raw const *hooks).cast_mut();
+    HOOKS.store(raw, Ordering::Release);
     true
 }
 
@@ -807,15 +814,14 @@ mod tests {
     use crate::layout;
     use crate::os::platform::PlatformTlsSlot;
     use crate::{SLICE_SHIFT, SLICE_SIZE};
-    use core::sync::atomic::AtomicBool;
     use std::cell::Cell;
     use std::sync::mpsc;
     use std::thread;
     use std::vec::Vec;
-
     // Host tests run with RUST_TEST_THREADS=1; reset kernel statics cleanly per test.
     fn reset_kernel_state_for_test() {
         HOOKS.store(ptr::null_mut(), Ordering::SeqCst);
+        HOOKS_CLAIMED.store(false, Ordering::SeqCst);
         VA_BASE.store(0, Ordering::SeqCst);
         VA_WINDOW.store((1usize << 47) - 1, Ordering::SeqCst);
         ERRNO.store(0, Ordering::SeqCst);

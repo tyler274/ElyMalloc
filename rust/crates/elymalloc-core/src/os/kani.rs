@@ -103,7 +103,7 @@ fn addr_of_page(start: usize) -> usize {
 
 unsafe fn mark_pages(start: usize, npages: usize, mapped: bool, prot: i32) {
     let mut i = 0;
-    while i < npages {
+    while i < npages && i < PAGES {
         PAGE_MAPPED[start + i] = mapped;
         PAGE_PROT[start + i] = if mapped { prot } else { 0 };
         i += 1;
@@ -180,14 +180,14 @@ unsafe fn set_prot_range(p: *mut u8, size: usize, prot: i32) -> bool {
         return false;
     }
     let mut i = 0;
-    while i < npages {
+    while i < npages && i < PAGES {
         if !PAGE_MAPPED[start + i] {
             return false;
         }
         i += 1;
     }
     i = 0;
-    while i < npages {
+    while i < npages && i < PAGES {
         PAGE_PROT[start + i] = prot;
         i += 1;
     }
