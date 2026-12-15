@@ -13,11 +13,300 @@ use crate::os;
 use crate::spin::SpinLock;
 use crate::{align_up, SLICE_SIZE};
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 
 pub const ARENA_MAGIC: u32 = 0x4D494152; // 'MIAR'
 pub const ARENA_MIN_SIZE: usize = 32 * 1024 * 1024;
 pub const ARENA_MIN_ALIGN: usize = SLICE_SIZE;
+
+/// Partition budget and growth policy for an isolated [`Arena`] (RT-M3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArenaConfig {
+    /// Hard upper bound on live slab bytes allocated from this arena.
+    /// `usize::MAX` disables the byte cap (bounded only by arena capacity).
+    pub max_bytes: usize,
+    /// When `true`, runtime allocation paths refuse to carve new pages from
+    /// the arena/OS backend (only slabs pre-warmed via `prewarm_slabs` may
+    /// serve allocations).
+    pub no_grow: bool,
+}
+
+impl ArenaConfig {
+    /// Unlimited byte quota with dynamic slice growth enabled.
+    #[inline]
+    pub const fn unlimited() -> Self {
+        Self {
+            max_bytes: usize::MAX,
+            no_grow: false,
+        }
+    }
+
+    /// INTEGRITY-style partitioned byte quota with dynamic slice growth from
+    /// the arena's backing buffer up to `max_bytes`.
+    #[inline]
+    pub const fn partition(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            no_grow: false,
+        }
+    }
+
+    /// Hard-RT partition configuration: hard `max_bytes` quota + `no_grow`
+    /// enforced after `prewarm_slabs()`.
+    #[inline]
+    pub const fn hard_rt(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            no_grow: true,
+        }
+    }
+}
+
+impl Default for ArenaConfig {
+    #[inline]
+    fn default() -> Self {
+        Self::unlimited()
+    }
+}
+
+/// Per-arena health and quota telemetry snapshot for Moss-RT Health Monitor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ArenaStats {
+    /// Current live bytes charged against this arena's quota.
+    pub live_bytes: usize,
+    /// High-water mark of `live_bytes` observed over the arena's lifetime.
+    pub peak_bytes: usize,
+    /// Total successful allocations charged to this arena.
+    pub alloc_count: u64,
+    /// Total allocations rejected due to `max_bytes` quota or `no_grow`.
+    pub quota_rejections: u64,
+}
+
+/// Lock-free atomic hard-quota and telemetry tracker embedded in [`Arena`].
+///
+/// Guarantees `live_bytes <= max_bytes` and `peak_bytes <= max_bytes` across
+/// concurrent threads/CPUs without blocking or allocating.
+#[repr(C)]
+pub struct ArenaQuota {
+    max_bytes: AtomicUsize,
+    no_grow: AtomicBool,
+    live_bytes: AtomicUsize,
+    peak_bytes: AtomicUsize,
+    alloc_count: AtomicU64,
+    quota_rejections: AtomicU64,
+}
+
+impl ArenaQuota {
+    /// Construct a new quota tracker for `config`.
+    #[inline]
+    pub const fn new(config: ArenaConfig) -> Self {
+        Self {
+            max_bytes: AtomicUsize::new(config.max_bytes),
+            no_grow: AtomicBool::new(config.no_grow),
+            live_bytes: AtomicUsize::new(0),
+            peak_bytes: AtomicUsize::new(0),
+            alloc_count: AtomicU64::new(0),
+            quota_rejections: AtomicU64::new(0),
+        }
+    }
+
+    /// Active [`ArenaConfig`] snapshot.
+    #[inline]
+    pub fn config(&self) -> ArenaConfig {
+        ArenaConfig {
+            max_bytes: self.max_bytes.load(Ordering::Acquire),
+            no_grow: self.no_grow.load(Ordering::Acquire),
+        }
+    }
+
+    /// Configured hard byte limit.
+    #[inline]
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes.load(Ordering::Acquire)
+    }
+
+    /// True if dynamic page growth is disallowed (`no_grow`).
+    #[inline]
+    pub fn is_no_grow(&self) -> bool {
+        self.no_grow.load(Ordering::Acquire)
+    }
+
+    /// Update `no_grow` policy (e.g. arming `no_grow = true` after init-time prewarm).
+    #[inline]
+    pub fn set_no_grow(&self, no_grow: bool) {
+        self.no_grow.store(no_grow, Ordering::Release);
+    }
+
+    /// Atomically charge `bytes` against `max_bytes`.
+    ///
+    /// Returns `true` and updates `live_bytes`, `peak_bytes`, and `alloc_count`
+    /// if `live_bytes + bytes <= max_bytes`. On overflow or quota exceedance,
+    /// increments `quota_rejections`, leaves `live_bytes` unchanged, and
+    /// returns `false` (fail-closed).
+    #[inline]
+    pub fn try_charge(&self, bytes: usize) -> bool {
+        let max = self.max_bytes.load(Ordering::Acquire);
+        let mut cur = self.live_bytes.load(Ordering::Relaxed);
+        loop {
+            let Some(next) = cur.checked_add(bytes) else {
+                self.quota_rejections.fetch_add(1, Ordering::Relaxed);
+                return false;
+            };
+            if next > max {
+                self.quota_rejections.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            #[cfg(kani)]
+            let res =
+                self.live_bytes
+                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
+            #[cfg(not(kani))]
+            let res = self.live_bytes.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            match res {
+                Ok(_) => {
+                    self.alloc_count.fetch_add(1, Ordering::Relaxed);
+                    self.peak_bytes.fetch_max(next, Ordering::AcqRel);
+                    return true;
+                }
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Credit back `bytes` when an allocation is freed or rolled back.
+    #[inline]
+    pub fn release(&self, bytes: usize) {
+        if bytes == 0 {
+            return;
+        }
+        let mut cur = self.live_bytes.load(Ordering::Relaxed);
+        loop {
+            let next = cur.saturating_sub(bytes);
+            #[cfg(kani)]
+            let res =
+                self.live_bytes
+                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
+            #[cfg(not(kani))]
+            let res = self.live_bytes.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            match res {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Roll back a previously charged allocation that failed downstream (e.g.
+    /// `no_grow` or backing exhaustion) without counting it as a completed
+    /// allocation, while recording a rejection when requested.
+    #[inline]
+    pub fn rollback_charge(&self, bytes: usize, count_rejection: bool) {
+        self.release(bytes);
+        let mut cur = self.alloc_count.load(Ordering::Relaxed);
+        loop {
+            let next = cur.saturating_sub(1);
+            #[cfg(kani)]
+            let res =
+                self.alloc_count
+                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
+            #[cfg(not(kani))]
+            let res = self.alloc_count.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            match res {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+        if count_rejection {
+            self.quota_rejections.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Increment `quota_rejections` (e.g. `no_grow` page growth rejection).
+    #[inline]
+    pub fn record_rejection(&self) {
+        self.quota_rejections.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Snapshot telemetry counters for health monitoring.
+    #[inline]
+    pub fn stats(&self) -> ArenaStats {
+        ArenaStats {
+            live_bytes: self.live_bytes.load(Ordering::Acquire),
+            peak_bytes: self.peak_bytes.load(Ordering::Acquire),
+            alloc_count: self.alloc_count.load(Ordering::Acquire),
+            quota_rejections: self.quota_rejections.load(Ordering::Acquire),
+        }
+    }
+
+    /// Zero `live_bytes` on partition warm-restart / teardown while preserving
+    /// cumulative `peak_bytes`, `alloc_count`, and `quota_rejections` for
+    /// Moss-RT Health Monitor auditability (RT-M6.4).
+    ///
+    /// Returns the previous `live_bytes` count that was reclaimed.
+    #[inline]
+    pub fn reset_live_bytes(&self) -> usize {
+        self.live_bytes.swap(0, Ordering::AcqRel)
+    }
+
+    /// Roll `live_bytes` back to a previously captured `SafeResumeCheckpoint`
+    /// budget without ever increasing `live_bytes` or exceeding `max_bytes`.
+    ///
+    /// Returns the number of bytes reclaimed (`prev_live - new_live`).
+    #[inline]
+    pub fn rollback_to_checkpoint(&self, checkpoint_live_bytes: usize) -> usize {
+        let max = self.max_bytes.load(Ordering::Acquire);
+        let cap = checkpoint_live_bytes.min(max);
+        let mut cur = self.live_bytes.load(Ordering::Relaxed);
+        loop {
+            let next = cur.min(cap);
+            if next == cur {
+                return 0;
+            }
+            #[cfg(kani)]
+            let res =
+                self.live_bytes
+                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
+            #[cfg(not(kani))]
+            let res = self.live_bytes.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            );
+            match res {
+                Ok(_) => return cur - next,
+                Err(actual) => cur = actual,
+            }
+        }
+    }
+
+    /// Reset all quota and telemetry counters (`live_bytes`, `peak_bytes`,
+    /// `alloc_count`, `quota_rejections`) to zero for cold `RestartPartition`,
+    /// returning the pre-reset [`ArenaStats`] snapshot (RT-M6.4).
+    #[inline]
+    pub fn reset_arena_stats(&self) -> ArenaStats {
+        let prev = self.stats();
+        self.live_bytes.store(0, Ordering::Release);
+        self.peak_bytes.store(0, Ordering::Release);
+        self.alloc_count.store(0, Ordering::Release);
+        self.quota_rejections.store(0, Ordering::Release);
+        prev
+    }
+}
 
 /// Fixed OS reservation from which exclusive heaps take slices.
 #[repr(C)]
@@ -37,6 +326,8 @@ pub struct Arena {
     /// Backed by explicit large/huge OS pages (`MAP_HUGETLB`): pinned, never
     /// purged (C `memid.is_pinned`).
     pub is_large: bool,
+    /// Per-arena hard byte quota, `no_grow` flag, and telemetry counters.
+    pub quota: ArenaQuota,
 }
 
 static LOCK: SpinLock = SpinLock::new();
@@ -78,6 +369,24 @@ pub fn is_valid(a: *const Arena) -> bool {
 /// a normal map advised with `MADV_HUGEPAGE` when `allow_thp` is non-zero
 /// (C `unix_mmap`).
 pub unsafe fn reserve(size: usize, commit: bool, allow_large: bool, exclusive: bool) -> *mut Arena {
+    reserve_with_config(
+        size,
+        commit,
+        allow_large,
+        exclusive,
+        ArenaConfig::unlimited(),
+    )
+}
+
+/// Reserve a new OS-owned arena with an explicit [`ArenaConfig`] partition
+/// quota and `no_grow` policy (RT-M3).
+pub unsafe fn reserve_with_config(
+    size: usize,
+    commit: bool,
+    allow_large: bool,
+    exclusive: bool,
+    config: ArenaConfig,
+) -> *mut Arena {
     crate::init();
     if size == 0 {
         return ptr::null_mut();
@@ -92,7 +401,7 @@ pub unsafe fn reserve(size: usize, commit: bool, allow_large: bool, exclusive: b
         let p = os::mmap_large(size, false, false);
         if !p.is_null() {
             let map_guard = crate::allocator::DropGuard::new(p, |ptr| os::munmap(ptr, size));
-            let a = register(p, size, true, exclusive, true, -1, true);
+            let a = register_with_config(p, size, true, exclusive, true, -1, true, config);
             if a.is_null() {
                 os::enomem();
                 return ptr::null_mut();
@@ -114,7 +423,16 @@ pub unsafe fn reserve(size: usize, commit: bool, allow_large: bool, exclusive: b
     if allow_large && large_fit && crate::options::is_enabled(crate::options::OPTION_ALLOW_THP) {
         let _ = os::advise_hugepage(map.as_ptr(), size);
     }
-    let a = register(map.as_ptr(), size, commit, exclusive, true, -1, false);
+    let a = register_with_config(
+        map.as_ptr(),
+        size,
+        commit,
+        exclusive,
+        true,
+        -1,
+        false,
+        config,
+    );
     if a.is_null() {
         os::enomem();
         return ptr::null_mut();
@@ -209,6 +527,29 @@ unsafe fn register(
     numa_node: i32,
     is_large: bool,
 ) -> *mut Arena {
+    register_with_config(
+        base,
+        size,
+        commit,
+        exclusive,
+        owned,
+        numa_node,
+        is_large,
+        ArenaConfig::unlimited(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn register_with_config(
+    base: *mut u8,
+    size: usize,
+    commit: bool,
+    exclusive: bool,
+    owned: bool,
+    numa_node: i32,
+    is_large: bool,
+    config: ArenaConfig,
+) -> *mut Arena {
     let a = meta_alloc();
     if a.is_null() {
         return ptr::null_mut();
@@ -223,6 +564,7 @@ unsafe fn register(
     (*a).numa_node = numa_node;
     (*a).is_large = is_large;
     (*a).bump = AtomicUsize::new(0);
+    (*a).quota = ArenaQuota::new(config);
     crate::stats::arena_add();
     loop {
         let old = LIST.load(Ordering::Acquire);
@@ -298,8 +640,73 @@ pub fn area(arena: *const Arena, size_out: *mut usize) -> *mut u8 {
     }
 }
 
+/// Bytes carved so far from `arena`'s slice bump cursor.
+///
+/// # Safety
+/// `arena` must be null or point to a valid [`Arena`] metadata record.
+pub unsafe fn bump_offset(arena: *const Arena) -> usize {
+    if !is_valid(arena) {
+        return 0;
+    }
+    (*arena).bump.load(Ordering::Acquire)
+}
+
+/// Telemetry snapshot for `arena` (zeros if `arena` is invalid).
+///
+/// # Safety
+/// `arena` must be null or point to a valid [`Arena`] metadata record.
+pub unsafe fn stats(arena: *const Arena) -> ArenaStats {
+    if !is_valid(arena) {
+        return ArenaStats::default();
+    }
+    (*arena).quota.stats()
+}
+
+/// Reset all quota/telemetry counters on `arena`, returning the prior snapshot.
+pub unsafe fn reset_arena_stats(arena: *mut Arena) -> ArenaStats {
+    if !is_valid(arena) {
+        return ArenaStats::default();
+    }
+    (*arena).quota.reset_arena_stats()
+}
+
+/// Reset `arena`'s slice bump cursor back to `0` after all pages carved from it
+/// have been destroyed (used by RT-M6.4 `RestartPartition`).
+///
+/// # Safety
+/// No live `Page` or `page_map` entry may still reference memory in `arena`.
+pub unsafe fn reset_bump(arena: *mut Arena) {
+    if is_valid(arena) {
+        (*arena).bump.store(0, Ordering::Release);
+    }
+}
+
 /// Adopt an existing mapping as an arena (does not take ownership / munmap it).
 pub unsafe fn manage(
+    start: *mut u8,
+    size: usize,
+    is_committed: bool,
+    is_pinned: bool,
+    is_zero: bool,
+    numa_node: i32,
+    exclusive: bool,
+) -> *mut Arena {
+    manage_with_config(
+        start,
+        size,
+        is_committed,
+        is_pinned,
+        is_zero,
+        numa_node,
+        exclusive,
+        ArenaConfig::unlimited(),
+    )
+}
+
+/// Adopt an existing mapping as an arena with an explicit [`ArenaConfig`]
+/// partition quota and `no_grow` policy (RT-M3).
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn manage_with_config(
     start: *mut u8,
     size: usize,
     is_committed: bool,
@@ -307,6 +714,7 @@ pub unsafe fn manage(
     _is_zero: bool,
     numa_node: i32,
     exclusive: bool,
+    config: ArenaConfig,
 ) -> *mut Arena {
     crate::init();
     if start.is_null() || size < SLICE_SIZE {
@@ -341,6 +749,7 @@ pub unsafe fn manage(
     (*a).subproc = crate::subproc::current_ptr();
     (*a).numa_node = if numa_node < 0 { -1 } else { numa_node };
     (*a).bump = AtomicUsize::new(0);
+    (*a).quota = ArenaQuota::new(config);
     loop {
         let old = LIST.load(Ordering::Acquire);
         (*a).next = old;

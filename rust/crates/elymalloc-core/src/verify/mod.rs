@@ -10,6 +10,7 @@ mod mem;
 mod os;
 mod page;
 mod platform;
+mod rt_quota;
 mod tls;
 
 use crate::quarantine::{Insert, Ring};

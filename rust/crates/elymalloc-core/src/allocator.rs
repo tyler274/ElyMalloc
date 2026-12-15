@@ -15,7 +15,7 @@
 //! 8-byte `{canary, delta}` trailer or `0xDE` slack fill.
 
 use crate::alloc as mi;
-use crate::arena::{self, Arena};
+use crate::arena::{self, Arena, ArenaConfig, ArenaQuota, ArenaStats};
 use crate::global::ElyMalloc;
 use crate::heap::{self, Heap};
 use crate::page;
@@ -560,7 +560,18 @@ impl ArenaAlloc {
     /// Uses [`DropGuard`] to unmap the reserved arena automatically if heap
     /// creation fails.
     pub fn reserve(size: usize, commit: bool, allow_large: bool) -> Option<Self> {
-        let a = unsafe { arena::reserve(size, commit, allow_large, true) };
+        Self::reserve_with_config(size, commit, allow_large, ArenaConfig::unlimited())
+    }
+
+    /// Reserve an OS-backed exclusive arena with an explicit [`ArenaConfig`]
+    /// hard byte quota and `no_grow` policy (RT-M3).
+    pub fn reserve_with_config(
+        size: usize,
+        commit: bool,
+        allow_large: bool,
+        config: ArenaConfig,
+    ) -> Option<Self> {
+        let a = unsafe { arena::reserve_with_config(size, commit, allow_large, true, config) };
         let arena = NonNull::new(a)?;
         let arena_guard = DropGuard::new(arena, |a| unsafe {
             arena::destroy_owned(a.as_ptr());
@@ -588,7 +599,39 @@ impl ArenaAlloc {
         is_zero: bool,
         numa_node: i32,
     ) -> Option<Self> {
-        let a = arena::manage(start, size, is_committed, false, is_zero, numa_node, true);
+        Self::manage_with_config(
+            start,
+            size,
+            is_committed,
+            is_zero,
+            numa_node,
+            ArenaConfig::unlimited(),
+        )
+    }
+
+    /// Wrap caller-owned contiguous memory as an exclusive arena with an
+    /// explicit [`ArenaConfig`] hard byte quota and `no_grow` policy (RT-M3).
+    ///
+    /// # Safety
+    /// Same safety requirements as [`ArenaAlloc::manage`].
+    pub unsafe fn manage_with_config(
+        start: *mut u8,
+        size: usize,
+        is_committed: bool,
+        is_zero: bool,
+        numa_node: i32,
+        config: ArenaConfig,
+    ) -> Option<Self> {
+        let a = arena::manage_with_config(
+            start,
+            size,
+            is_committed,
+            false,
+            is_zero,
+            numa_node,
+            true,
+            config,
+        );
         let arena = NonNull::new(a)?;
         let arena_guard = DropGuard::new(arena, |a| {
             arena::invalidate(a.as_ptr());
@@ -609,6 +652,169 @@ impl ArenaAlloc {
     #[inline]
     pub fn heap_ptr(&self) -> *mut Heap {
         self.heap.as_ptr()
+    }
+
+    /// Active [`ArenaConfig`] (`max_bytes`, `no_grow`).
+    #[inline]
+    pub fn config(&self) -> ArenaConfig {
+        self.quota().config()
+    }
+
+    /// Reference to the arena's atomic [`ArenaQuota`] tracker.
+    #[inline]
+    pub fn quota(&self) -> &ArenaQuota {
+        // SAFETY: `self.arena` remains valid for `&self`.
+        unsafe { &(*self.arena.as_ptr()).quota }
+    }
+
+    /// Update the `no_grow` flag (e.g. arming `no_grow = true` after init-time
+    /// [`ArenaAlloc::prewarm_slabs`]).
+    #[inline]
+    pub fn set_no_grow(&self, no_grow: bool) {
+        self.quota().set_no_grow(no_grow);
+    }
+
+    /// Snapshot per-arena telemetry (`live_bytes`, `peak_bytes`, `alloc_count`,
+    /// `quota_rejections`) for Moss-RT Health Monitor.
+    #[inline]
+    pub fn stats(&self) -> ArenaStats {
+        unsafe { arena::stats(self.arena.as_ptr()) }
+    }
+
+    /// Reset all quota and telemetry counters to zero, returning the prior
+    /// [`ArenaStats`] snapshot (RT-M6.4 audit hook).
+    #[inline]
+    pub fn reset_arena_stats(&self) -> ArenaStats {
+        self.quota().reset_arena_stats()
+    }
+
+    /// Warm or cold partition restart hook for RT-M6.4 `RestartPartition`.
+    ///
+    /// Tears down every page in this partition's heap (clearing all `page_map`
+    /// entries), resets the backing arena's slice bump cursor to `0` (reusing
+    /// the same backing memory with zero OS `mmap`/`munmap`), and zeroes
+    /// `live_bytes` so a faulting partition never leaks quota.
+    ///
+    /// - When `reset_telemetry == false` (warm restart): preserves cumulative
+    ///   `peak_bytes`, `alloc_count`, and `quota_rejections` for Health Monitor.
+    /// - When `reset_telemetry == true` (cold restart): zeroes all telemetry
+    ///   counters as well.
+    ///
+    /// Returns the pre-restart [`ArenaStats`] snapshot.
+    ///
+    /// # Safety
+    /// All prior allocations from this arena must be dead (e.g. faulting
+    /// partition halted) and never dereferenced afterwards.
+    pub unsafe fn restart_partition(&self, reset_telemetry: bool) -> ArenaStats {
+        let before = self.stats();
+        heap::heap_reset_in_place(self.heap.as_ptr());
+        if reset_telemetry {
+            let _ = self.quota().reset_arena_stats();
+        }
+        before
+    }
+
+    /// Total slice bytes carved so far from this arena's backing buffer.
+    ///
+    /// Remains constant (`0` growth) across [`ArenaAlloc::try_alloc_deterministic`]
+    /// calls served from pre-warmed slabs.
+    #[inline]
+    pub fn backend_slice_bytes(&self) -> usize {
+        unsafe { arena::bump_offset(self.arena.as_ptr()) }
+    }
+
+    /// Exact slab byte charge (including the always-on 8-byte `MI_SECURE`
+    /// `{canary, delta}` trailer) applied to [`ArenaQuota`] for `layout`, or
+    /// `None` if `layout` requires a huge singleton page.
+    #[inline]
+    pub fn charged_size(layout: Layout) -> Option<usize> {
+        if layout.size() == 0 {
+            return Some(0);
+        }
+        heap::aligned_bin_for_layout(layout.size(), layout.align()).map(|(_, bs)| bs)
+    }
+
+    /// Pre-warm one pinned slab page per requested object size in `block_sizes`
+    /// (default alignment `MAX_ALIGN_SIZE` = 16).
+    ///
+    /// Safe to call even when `ArenaConfig::no_grow` is `true` so hard-RT
+    /// partitions can pre-populate resident slabs during initialization.
+    /// Returns the number of slab pages successfully pre-warmed.
+    pub fn prewarm_slabs(&self, block_sizes: &[usize]) -> usize {
+        let mut total = 0usize;
+        for &sz in block_sizes {
+            if let Some((bin, _)) = heap::aligned_bin_for_layout(sz, crate::MAX_ALIGN_SIZE) {
+                total += unsafe { heap::heap_prewarm_slab_bin(self.heap.as_ptr(), bin, 1) };
+            }
+        }
+        total
+    }
+
+    /// Pre-warm `pages` pinned slab pages for an arbitrary aligned [`Layout`].
+    ///
+    /// Returns the number of slab pages successfully pre-warmed.
+    pub fn prewarm_slab_for_layout(&self, layout: Layout, pages: usize) -> usize {
+        if layout.size() == 0 || pages == 0 {
+            return 0;
+        }
+        let Some((bin, _)) = heap::aligned_bin_for_layout(layout.size(), layout.align()) else {
+            return 0;
+        };
+        unsafe { heap::heap_prewarm_slab_bin(self.heap.as_ptr(), bin, pages) }
+    }
+
+    /// Deterministic non-blocking O(1) allocation from pre-warmed slabs.
+    ///
+    /// - Never blocks on contention (`SpinLock::try_lock()`).
+    /// - Atomically enforces `ArenaConfig::max_bytes` (fail-closed `None`).
+    /// - Never calls the OS/page-frame backend, `arena::alloc`, `page::create`,
+    ///   or cross-arena reclaim.
+    /// - Preserves byte-exact `MI_SECURE` `{canary, delta}` trailers and guard
+    ///   pages.
+    #[inline]
+    pub fn try_alloc_deterministic(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        unsafe {
+            raw_alloc_with(layout, false, |sz, al| {
+                heap::heap_try_alloc_deterministic(h, sz, al)
+            })
+        }
+    }
+
+    /// Deterministic non-blocking O(1) zeroed allocation from pre-warmed slabs.
+    #[inline]
+    pub fn try_alloc_deterministic_zeroed(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let h = self.heap.as_ptr();
+        unsafe {
+            raw_alloc_with(layout, true, |sz, al| {
+                heap::heap_try_alloc_deterministic(h, sz, al)
+            })
+        }
+    }
+
+    /// Deterministic non-blocking O(1) allocation returning `Result<_, AllocError>`
+    /// (available with `--features allocator-api` on Rust 1.100+).
+    #[cfg(feature = "allocator-api")]
+    #[inline]
+    pub fn try_alloc_deterministic_result(
+        &self,
+        layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        self.try_alloc_deterministic(layout).ok_or(AllocError)
+    }
+
+    /// Non-blocking O(1) local deallocation directly back to the pre-warmed
+    /// slab's `local_free` list, crediting [`ArenaQuota`] immediately.
+    ///
+    /// Returns `true` if freed locally in O(1), or `false` if the lock was
+    /// contended or the pointer needs the general [`ArenaAlloc::deallocate_raw`]
+    /// path.
+    #[inline]
+    pub unsafe fn deallocate_deterministic(&self, ptr: NonNull<u8>, layout: Layout) -> bool {
+        if layout.size() == 0 {
+            return true;
+        }
+        heap::heap_try_free_local(self.heap.as_ptr(), ptr.as_ptr())
     }
 
     /// Backing slice-aligned base pointer and usable byte capacity.
@@ -646,9 +852,18 @@ impl ArenaAlloc {
     }
 
     /// Deallocate a block allocated from this arena (ZST is a no-op).
+    ///
+    /// Attempts the O(1) non-blocking local-free path first so freed blocks
+    /// immediately return to `local_free` for deterministic reuse, falling back
+    /// to [`mi::free`] when contended or for huge singleton pages.
     #[inline]
     pub unsafe fn deallocate_raw(&self, ptr: NonNull<u8>, layout: Layout) {
-        raw_dealloc(ptr, layout);
+        if layout.size() == 0 {
+            return;
+        }
+        if !heap::heap_try_free_local(self.heap.as_ptr(), ptr.as_ptr()) {
+            mi::free(ptr.as_ptr());
+        }
     }
 
     /// Grow an allocation strictly within this exclusive arena.
@@ -693,8 +908,9 @@ impl ArenaAlloc {
         })
     }
 
-    /// Bulk-destroy all pages in the arena heap and unmap the arena if it was
-    /// OS-reserved (caller-managed arenas are invalidated without unmapping).
+    /// Bulk-destroy all pages in the arena heap, zero `live_bytes`, and unmap
+    /// the arena if it was OS-reserved (caller-managed arenas are invalidated
+    /// without unmapping).
     ///
     /// # Safety
     /// Every allocation obtained from this arena must be dead and never
@@ -702,6 +918,9 @@ impl ArenaAlloc {
     pub unsafe fn destroy(self) {
         let this = ManuallyDrop::new(self);
         heap::heap_destroy(this.heap.as_ptr());
+        if arena::is_valid(this.arena.as_ptr()) {
+            let _ = (*this.arena.as_ptr()).quota.reset_live_bytes();
+        }
         arena::destroy_owned(this.arena.as_ptr());
     }
 }
@@ -1015,5 +1234,282 @@ mod tests {
         );
         drop(oom_vec);
         unsafe { arena.destroy() };
+    }
+
+    #[test]
+    fn arena_quota_hard_limit_peer_isolation_and_telemetry() {
+        let layout = Layout::from_size_align(64, 16).unwrap();
+        let charge = ArenaAlloc::charged_size(layout).expect("slab charge");
+        assert!(charge >= 64 + crate::PADDING_SIZE);
+
+        let part_a = ArenaAlloc::reserve_with_config(
+            256 * 1024,
+            true,
+            false,
+            ArenaConfig::partition(charge * 4),
+        )
+        .expect("partition A");
+        let part_b = ArenaAlloc::reserve_with_config(
+            256 * 1024,
+            true,
+            false,
+            ArenaConfig::partition(charge * 16),
+        )
+        .expect("partition B");
+
+        let mut live_a = Vec::new();
+        for i in 0..4u8 {
+            let b = part_a.allocate_zeroed_raw(layout).expect("within quota");
+            let p = b.as_ptr().cast::<u8>();
+            assert!(part_a.contains(p));
+            unsafe {
+                assert_eq!(mi::usable_size(p), 64);
+                ptr::write_bytes(p, 0x30 + i, 64);
+            }
+            live_a.push(b);
+        }
+
+        let st_a = part_a.stats();
+        assert_eq!(st_a.live_bytes, charge * 4);
+        assert_eq!(st_a.peak_bytes, charge * 4);
+        assert_eq!(st_a.alloc_count, 4);
+        assert_eq!(st_a.quota_rejections, 0);
+
+        // 5th allocation in A must fail closed without affecting A's live blocks,
+        // peer partition B, or global ElyMalloc.
+        assert!(part_a.allocate_raw(layout).is_none());
+        assert_eq!(part_a.stats().quota_rejections, 1);
+        assert_eq!(part_a.stats().live_bytes, charge * 4);
+
+        let b_blk = part_b
+            .allocate_zeroed_raw(layout)
+            .expect("peer B unaffected");
+        assert!(part_b.contains(b_blk.as_ptr().cast::<u8>()));
+        assert_eq!(part_b.stats().live_bytes, charge);
+        assert_eq!(part_b.stats().quota_rejections, 0);
+
+        let g_blk = ElyMalloc.allocate_raw(layout).expect("global unaffected");
+        unsafe { ElyMalloc.deallocate_raw(g_blk.cast(), layout) };
+
+        // Free 2 blocks from A -> live_bytes drops while peak_bytes stays high.
+        for (i, blk) in live_a.drain(0..2).enumerate() {
+            unsafe {
+                let p = blk.as_ptr().cast::<u8>();
+                for j in 0..64 {
+                    assert_eq!(*p.add(j), 0x30 + (i as u8));
+                }
+                part_a.deallocate_raw(blk.cast(), layout);
+            }
+        }
+        assert_eq!(part_a.stats().live_bytes, charge * 2);
+        assert_eq!(part_a.stats().peak_bytes, charge * 4);
+
+        // Freed quota is immediately reusable.
+        let r1 = part_a.allocate_raw(layout).expect("reused slot 1");
+        let r2 = part_a.allocate_raw(layout).expect("reused slot 2");
+        assert!(part_a.allocate_raw(layout).is_none());
+        assert_eq!(part_a.stats().alloc_count, 6);
+        assert_eq!(part_a.stats().quota_rejections, 2);
+
+        unsafe {
+            part_a.deallocate_raw(r1.cast(), layout);
+            part_a.deallocate_raw(r2.cast(), layout);
+            for blk in live_a {
+                part_a.deallocate_raw(blk.cast(), layout);
+            }
+            part_b.deallocate_raw(b_blk.cast(), layout);
+            assert_eq!(part_a.stats().live_bytes, 0);
+            assert_eq!(part_b.stats().live_bytes, 0);
+            part_a.destroy();
+            part_b.destroy();
+        }
+    }
+
+    #[test]
+    fn arena_hard_rt_prewarm_and_deterministic_o1_zero_backend_growth() {
+        let rt = ArenaAlloc::reserve_with_config(
+            512 * 1024,
+            true,
+            false,
+            ArenaConfig::hard_rt(16 * 1024),
+        )
+        .expect("hard-RT arena");
+        assert!(rt.config().no_grow);
+        assert_eq!(rt.config().max_bytes, 16 * 1024);
+
+        let warmed = rt.prewarm_slabs(&[32, 64, 256]);
+        assert_eq!(warmed, 3);
+        let slices_after_prewarm = rt.backend_slice_bytes();
+        assert!(slices_after_prewarm >= 3 * crate::SLICE_SIZE);
+
+        let layouts = [
+            Layout::from_size_align(32, 16).unwrap(),
+            Layout::from_size_align(64, 16).unwrap(),
+            Layout::from_size_align(256, 16).unwrap(),
+        ];
+
+        // 1,000 deterministic O(1) alloc/free cycles with ZERO backend slice growth.
+        for iter in 0..1000usize {
+            let l = layouts[iter % layouts.len()];
+            let blk = if iter % 2 == 0 {
+                rt.try_alloc_deterministic(l).expect("deterministic alloc")
+            } else {
+                let z = rt
+                    .try_alloc_deterministic_zeroed(l)
+                    .expect("deterministic zeroed alloc");
+                unsafe {
+                    let p = z.as_ptr().cast::<u8>();
+                    for i in 0..l.size() {
+                        assert_eq!(*p.add(i), 0);
+                    }
+                }
+                z
+            };
+            let p = blk.as_ptr().cast::<u8>();
+            assert!(rt.contains(p));
+            assert_eq!(blk.len(), l.size());
+            unsafe {
+                assert_eq!(mi::usable_size(p), l.size());
+                ptr::write_bytes(p, (iter & 0xFF) as u8, l.size());
+                assert!(rt.deallocate_deterministic(blk.cast(), l));
+            }
+        }
+        assert_eq!(rt.backend_slice_bytes(), slices_after_prewarm);
+        assert_eq!(rt.stats().live_bytes, 0);
+        assert_eq!(rt.stats().alloc_count, 1000);
+        assert_eq!(rt.stats().quota_rejections, 0);
+
+        // Un-warmed size class (1024B) must fail closed in both deterministic and
+        // general no_grow paths with zero backend slice growth.
+        let unwarmed = Layout::from_size_align(1024, 16).unwrap();
+        assert!(rt.try_alloc_deterministic(unwarmed).is_none());
+        assert!(rt.allocate_raw(unwarmed).is_none());
+        assert_eq!(rt.backend_slice_bytes(), slices_after_prewarm);
+        assert_eq!(rt.stats().quota_rejections, 2);
+
+        // Cross-thread remote free credits ArenaQuota and is reclaimed in O(1)
+        // via `pop_thread_free_one` without backend growth.
+        struct SendPtr(*mut u8);
+        unsafe impl Send for SendPtr {}
+        let l64 = layouts[1];
+        let remote_blk = rt.try_alloc_deterministic(l64).expect("for remote free");
+        let sp = SendPtr(remote_blk.as_ptr().cast::<u8>());
+        thread::spawn(move || {
+            let sp = sp;
+            unsafe {
+                mi::free(sp.0);
+            }
+        })
+        .join()
+        .unwrap();
+        assert_eq!(rt.stats().live_bytes, 0);
+        let reclaimed = rt.try_alloc_deterministic(l64).expect("O(1) reclaim");
+        assert_eq!(rt.backend_slice_bytes(), slices_after_prewarm);
+        unsafe {
+            assert!(rt.deallocate_deterministic(reclaimed.cast(), l64));
+            assert_eq!(rt.stats().live_bytes, 0);
+            rt.destroy();
+        }
+    }
+
+    #[test]
+    fn arena_rt_m6_partition_restart_reclaims_all_slices_and_quota() {
+        let layout = Layout::from_size_align(64, 16).unwrap();
+        let charge = ArenaAlloc::charged_size(layout).expect("slab charge");
+
+        let part = ArenaAlloc::reserve_with_config(
+            256 * 1024,
+            true,
+            false,
+            ArenaConfig::hard_rt(charge * 3),
+        )
+        .expect("RT partition");
+        assert_eq!(part.prewarm_slabs(&[64]), 1);
+        assert!(part.backend_slice_bytes() >= crate::SLICE_SIZE);
+
+        // Simulate a faulting partition that exhausts its quota and abandons all live pointers.
+        let p0 = part.try_alloc_deterministic(layout).expect("slot 0");
+        let _p1 = part.try_alloc_deterministic(layout).expect("slot 1");
+        let _p2 = part.try_alloc_deterministic(layout).expect("slot 2");
+        assert!(part.try_alloc_deterministic(layout).is_none());
+        assert_eq!(part.stats().live_bytes, charge * 3);
+        assert_eq!(part.stats().quota_rejections, 1);
+
+        // Warm restart (RT-M6.4): reclaims all pages/slices + zeroes live_bytes
+        // while preserving cumulative telemetry for Health Monitor.
+        let before_warm = unsafe { part.restart_partition(false) };
+        assert_eq!(before_warm.live_bytes, charge * 3);
+        assert_eq!(part.stats().live_bytes, 0);
+        assert_eq!(part.stats().peak_bytes, charge * 3);
+        assert_eq!(part.stats().quota_rejections, 1);
+        assert_eq!(part.backend_slice_bytes(), 0);
+        // Stale pointer from before restart is ignored safely (`page_map` cleared).
+        unsafe { mi::free(p0.as_ptr().cast::<u8>()) };
+
+        // Partition immediately re-warms in the exact same backing arena and runs again.
+        assert_eq!(part.prewarm_slabs(&[64]), 1);
+        let q0 = part
+            .try_alloc_deterministic(layout)
+            .expect("post-restart 0");
+        let q1 = part
+            .try_alloc_deterministic(layout)
+            .expect("post-restart 1");
+        let q2 = part
+            .try_alloc_deterministic(layout)
+            .expect("post-restart 2");
+        assert!(part.try_alloc_deterministic(layout).is_none());
+        assert_eq!(part.stats().live_bytes, charge * 3);
+        let _ = (q0, q1, q2);
+
+        // Cold restart zeroes all telemetry counters as well.
+        let before_cold = unsafe { part.restart_partition(true) };
+        assert_eq!(before_cold.live_bytes, charge * 3);
+        assert_eq!(part.stats(), ArenaStats::default());
+        assert_eq!(part.backend_slice_bytes(), 0);
+        unsafe { part.destroy() };
+    }
+
+    #[cfg(feature = "allocator-api")]
+    #[test]
+    fn arena_quota_allocator_trait_fail_closed_box_vec() {
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+
+        let rt =
+            ArenaAlloc::reserve_with_config(512 * 1024, true, false, ArenaConfig::hard_rt(2048))
+                .expect("hard-RT arena");
+        assert_eq!(rt.prewarm_slabs(&[64, 512]), 2);
+        let slices_before = rt.backend_slice_bytes();
+
+        let b = Box::new_in([0xAAu8; 64], &rt);
+        assert_eq!(b[0], 0xAA);
+        assert_eq!(b[63], 0xAA);
+        assert!(rt.stats().live_bytes > 0 && rt.stats().live_bytes <= 2048);
+
+        let mut v: Vec<u8, &ArenaAlloc> = Vec::new_in(&rt);
+        v.try_reserve(512).expect("within 2048B quota");
+        v.extend_from_slice(&[0x55; 256]);
+        assert!(
+            v.try_reserve(4096).is_err(),
+            "exceeding 2048B hard quota must return Err(TryReserveError)"
+        );
+        assert!(rt.stats().quota_rejections >= 1);
+        assert_eq!(rt.backend_slice_bytes(), slices_before);
+
+        let det = rt
+            .try_alloc_deterministic_result(Layout::from_size_align(64, 16).unwrap())
+            .expect("deterministic Allocator result");
+        unsafe {
+            assert!(
+                rt.deallocate_deterministic(det.cast(), Layout::from_size_align(64, 16).unwrap())
+            );
+        }
+
+        drop(v);
+        drop(b);
+        assert_eq!(rt.stats().live_bytes, 0);
+        assert_eq!(rt.backend_slice_bytes(), slices_before);
+        unsafe { rt.destroy() };
     }
 }

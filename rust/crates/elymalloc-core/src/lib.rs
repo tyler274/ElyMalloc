@@ -240,7 +240,7 @@ pub use alloc::{
     wmalloc_small, wzalloc_small, VERSION,
 };
 pub use allocator::{ArenaAlloc, HeapAlloc};
-pub use arena::{self as mi_arena, Arena};
+pub use arena::{self as mi_arena, Arena, ArenaConfig, ArenaQuota, ArenaStats};
 pub use global::ElyMalloc;
 pub use heap::{
     any_heap_contains, arenas_purge, collect_all, heap_collect, heap_contains, heap_delete,
