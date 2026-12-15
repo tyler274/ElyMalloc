@@ -1,0 +1,21 @@
+[package]
+name = "elymalloc-uefi-smoke"
+version = "3.7.2"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Headless UEFI + OVMF smoke binary for elymalloc-core (--features uefi)"
+
+[workspace]
+
+[dependencies]
+elymalloc-core = { path = "../elymalloc-core", default-features = false, features = ["uefi"] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
+codegen-units = 1
+opt-level = 3
