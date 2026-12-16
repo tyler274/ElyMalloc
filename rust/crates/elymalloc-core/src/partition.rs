@@ -206,6 +206,10 @@ impl<const N: usize> PartitionRegistry<N> {
     /// Returns the partition's pre-unregister [`ArenaStats`], or `None` if `id`
     /// was out of range, already inactive, or belonged to a stale generation.
     pub fn unregister(&self, id: PartitionId) -> Option<ArenaStats> {
+        // Active registrations always have odd generations (1, 3, 5, ...).
+        if (id.generation & 1) == 0 {
+            return None;
+        }
         let slot = self.slots.get(id.index)?;
         if slot
             .generation
@@ -219,12 +223,14 @@ impl<const N: usize> PartitionRegistry<N> {
         {
             return None;
         }
-        if !slot.active.swap(false, Ordering::AcqRel) {
-            return None;
-        }
+        // Drain quota and credit global budget BEFORE releasing `active = false`
+        // so a concurrent `register()` cannot reuse the slot mid-teardown.
         let prev = slot.quota.stats();
         let reclaimed = slot.quota.reset_live_bytes();
-        self.global.release(reclaimed);
+        if reclaimed > 0 {
+            self.global.release(reclaimed);
+        }
+        slot.active.store(false, Ordering::Release);
         Some(prev)
     }
 
@@ -486,5 +492,16 @@ mod tests {
         reg.release(p0_gen1, 64); // Stale release must not touch gen2.
         assert_eq!(reg.partition_stats(p0_gen2).unwrap().stats.live_bytes, 64);
         assert_eq!(reg.global_stats().live_bytes, 64);
+
+        // Passing an inactive slot's even-generation id from `all_partition_stats`
+        // must be a no-op without mutating generation.
+        let reg_idle = PartitionRegistry::<1>::new(256);
+        let idle_id = reg_idle.all_partition_stats().partitions[0].id;
+        assert_eq!(idle_id.generation() & 1, 0);
+        assert!(reg_idle.unregister(idle_id).is_none());
+        assert_eq!(
+            reg_idle.all_partition_stats().partitions[0].generation,
+            idle_id.generation()
+        );
     }
 }
