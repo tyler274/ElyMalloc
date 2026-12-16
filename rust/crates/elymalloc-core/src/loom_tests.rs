@@ -693,3 +693,166 @@ fn loom_partition_registry_concurrent_unregister_and_register() {
         assert_eq!(reg.global_stats().live_bytes, expected_live);
     });
 }
+
+#[test]
+fn loom_page_map_get_or_create_l2_racy_install() {
+    use core::sync::atomic::{AtomicUsize, Ordering as StdOrdering};
+
+    struct LoomL2Table {
+        data: Box<[usize; 4]>,
+    }
+
+    let saw_raced_drop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saw_raced_drop_in_model = std::sync::Arc::clone(&saw_raced_drop);
+    loom::model(move || {
+        let slot = Arc::new(loom::sync::atomic::AtomicPtr::<u8>::new(ptr::null_mut()));
+        let alloc_count = Arc::new(AtomicUsize::new(0));
+        let installed_count = Arc::new(AtomicUsize::new(0));
+        let dropped_count = Arc::new(AtomicUsize::new(0));
+
+        struct DropGuard {
+            table: Option<LoomL2Table>,
+            dropped: Arc<AtomicUsize>,
+        }
+
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                if self.table.take().is_some() {
+                    self.dropped.fetch_add(1, StdOrdering::Relaxed);
+                }
+            }
+        }
+
+        let mut handles = Vec::new();
+        for tid in 0..2usize {
+            let s = Arc::clone(&slot);
+            let alc = Arc::clone(&alloc_count);
+            let ins = Arc::clone(&installed_count);
+            let drp = Arc::clone(&dropped_count);
+            handles.push(thread::spawn(move || {
+                let mut owned_win: Option<LoomL2Table> = None;
+                let ptr = crate::page_map::install_l2_with(
+                    &*s,
+                    || {
+                        alc.fetch_add(1, StdOrdering::Relaxed);
+                        let mut table = LoomL2Table {
+                            data: Box::new([tid + 1; 4]),
+                        };
+                        let raw = table.data.as_mut_ptr().cast::<u8>();
+                        Some((
+                            raw,
+                            DropGuard {
+                                table: Some(table),
+                                dropped: Arc::clone(&drp),
+                            },
+                        ))
+                    },
+                    |mut g| {
+                        ins.fetch_add(1, StdOrdering::Relaxed);
+                        owned_win = g.table.take();
+                    },
+                );
+                (ptr as usize, owned_win)
+            }));
+        }
+
+        let r0 = handles.remove(0).join().unwrap();
+        let r1 = handles.remove(0).join().unwrap();
+        assert_ne!(r0.0, 0);
+        assert_eq!(r0.0, r1.0, "racing threads must observe identical L2 table");
+        let allocs = alloc_count.load(StdOrdering::Relaxed);
+        let installed = installed_count.load(StdOrdering::Relaxed);
+        let dropped = dropped_count.load(StdOrdering::Relaxed);
+        assert_eq!(installed, 1, "exactly one L2 allocation may win");
+        assert_eq!(
+            allocs,
+            installed + dropped,
+            "every losing L2 allocation must be dropped immediately without leaking"
+        );
+        if dropped == 1 {
+            saw_raced_drop_in_model.store(true, StdOrdering::Relaxed);
+        }
+    });
+    assert!(
+        saw_raced_drop.load(StdOrdering::Relaxed),
+        "Loom must explore at least one racy double-allocation interleaving"
+    );
+}
+
+#[test]
+fn loom_arena_try_bump_offset_disjoint_and_bounded() {
+    use crate::arena::Arena;
+    loom::model(|| {
+        // 192-byte arena with 64-byte slices: 2 threads racing for 64B (or 128B) chunks.
+        let arena = Arc::new(Arena::new_loom_test(192));
+        let a1 = Arc::clone(&arena);
+        let t1 = thread::spawn(move || a1.try_bump_offset(64, 64, 64));
+        let a2 = Arc::clone(&arena);
+        let t2 = thread::spawn(move || a2.try_bump_offset(64, 64, 64));
+
+        let r1 = t1.join().unwrap().expect("64B fits in 192B arena");
+        let r2 = t2.join().unwrap().expect("second 64B fits in 192B arena");
+        assert_eq!(r1.1, 64);
+        assert_eq!(r2.1, 64);
+        // Strictly disjoint [off1, off1 + 64) and [off2, off2 + 64) within [0, 192).
+        assert!(r1.0 + r1.1 <= r2.0 || r2.0 + r2.1 <= r1.0);
+        assert!(r1.0 + r1.1 <= 192 && r2.0 + r2.1 <= 192);
+        assert_eq!(arena.bump_offset_ref(), 128);
+        assert!(arena.try_bump_offset(128, 64, 64).is_none());
+    });
+}
+
+#[test]
+fn loom_fork_prepare_six_lock_order_deadlock_free() {
+    loom::model(|| {
+        // Exact 6-lock global hierarchy from `lib.rs::{fork_prepare, fork_parent, fork_child}`:
+        // [0] INIT_LOCK -> [1] bin -> [2] tls -> [3] heap_meta -> [4] profile -> [5] os.
+        let locks: Arc<[LoomSpinLock; 6]> = Arc::new([
+            LoomSpinLock::new(),
+            LoomSpinLock::new(),
+            LoomSpinLock::new(),
+            LoomSpinLock::new(),
+            LoomSpinLock::new(),
+            LoomSpinLock::new(),
+        ]);
+
+        let l_prep = Arc::clone(&locks);
+        let fork_thread = thread::spawn(move || {
+            for l in l_prep.iter() {
+                l.lock_raw();
+            }
+            // Parent reverse release after fork_prepare.
+            for l in l_prep.iter().rev() {
+                // SAFETY: `fork_thread` acquired all 6 locks via `lock_raw()` above.
+                unsafe {
+                    l.force_unlock();
+                }
+            }
+        });
+
+        let l_norm = Arc::clone(&locks);
+        let worker = thread::spawn(move || {
+            // Normal runtime path acquiring a non-contiguous subset in strict top-down order.
+            let _g0 = l_norm[0].lock();
+            let _g3 = l_norm[3].lock();
+            let _g5 = l_norm[5].lock();
+        });
+
+        fork_thread.join().unwrap();
+        worker.join().unwrap();
+
+        // All 6 locks must be unlocked and re-acquirable (and resettable by fork_child).
+        for l in locks.iter() {
+            let _g = l.lock();
+        }
+        // SAFETY: Exclusive post-join simulation of `fork_child` reset.
+        unsafe {
+            for l in locks.iter().rev() {
+                l.force_unlock();
+            }
+        }
+        for l in locks.iter() {
+            assert!(l.try_lock().is_some());
+        }
+    });
+}

@@ -1,33 +1,108 @@
 //! Offset free-list used by virtual blocks and `VkDeviceMemory` suballocation.
 //!
 //! Adjacent free ranges coalesce. Strategies match VMA: first-fit (min time),
-//! best-fit (min memory), min-offset.
+//! best-fit (min memory), min-offset. Production uses [`BTreeRangeStore`]; Kani
+//! instantiates the exact same [`FreeListCore`] with a fixed-size sorted array
+//! store so CBMC verifies shipping allocation/coalescing logic without `BTreeMap`.
 
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug)]
-pub struct FreeList {
-    /// offset → size of a free range
+/// Sorted, disjoint `(offset, len)` range map backing [`FreeListCore`].
+pub trait RangeStore: Default {
+    fn clear(&mut self);
+    fn insert(&mut self, offset: u64, len: u64);
+    fn remove(&mut self, offset: u64) -> Option<u64>;
+    /// Entry with the largest key `< offset`.
+    fn prev_before(&self, offset: u64) -> Option<(u64, u64)>;
+    /// Entry with the smallest key `> offset`.
+    fn next_after(&self, offset: u64) -> Option<(u64, u64)>;
+    /// Visit entries in ascending offset order; return `false` to stop early.
+    fn for_each(&self, f: impl FnMut(u64, u64) -> bool);
+    fn sum_bytes(&self) -> u64;
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Production `BTreeMap`-backed range store.
+#[derive(Clone, Debug, Default)]
+pub struct BTreeRangeStore {
     by_offset: BTreeMap<u64, u64>,
+}
+
+impl RangeStore for BTreeRangeStore {
+    fn clear(&mut self) {
+        self.by_offset.clear();
+    }
+
+    fn insert(&mut self, offset: u64, len: u64) {
+        self.by_offset.insert(offset, len);
+    }
+
+    fn remove(&mut self, offset: u64) -> Option<u64> {
+        self.by_offset.remove(&offset)
+    }
+
+    fn prev_before(&self, offset: u64) -> Option<(u64, u64)> {
+        self.by_offset
+            .range(..offset)
+            .next_back()
+            .map(|(&o, &l)| (o, l))
+    }
+
+    fn next_after(&self, offset: u64) -> Option<(u64, u64)> {
+        let start = offset.checked_add(1)?;
+        self.by_offset.range(start..).next().map(|(&o, &l)| (o, l))
+    }
+
+    fn for_each(&self, mut f: impl FnMut(u64, u64) -> bool) {
+        for (&off, &len) in &self.by_offset {
+            if !f(off, len) {
+                break;
+            }
+        }
+    }
+
+    fn sum_bytes(&self) -> u64 {
+        self.by_offset.values().copied().sum()
+    }
+
+    fn len(&self) -> usize {
+        self.by_offset.len()
+    }
+}
+
+/// Shared allocation & coalescing core parameterized by its range store.
+#[derive(Clone, Debug)]
+pub struct FreeListCore<S: RangeStore> {
+    store: S,
     pub total: u64,
     pub linear: bool,
     pub bump: u64,
     pub upper: u64,
 }
 
-impl FreeList {
+/// Production free-list backed by `BTreeMap`.
+pub type FreeList = FreeListCore<BTreeRangeStore>;
+
+impl<S: RangeStore> FreeListCore<S> {
     pub fn new(size: u64, linear: bool) -> Self {
-        let mut by_offset = BTreeMap::new();
+        let mut store = S::default();
         if size > 0 && !linear {
-            by_offset.insert(0, size);
+            store.insert(0, size);
         }
         Self {
-            by_offset,
+            store,
             total: size,
             linear,
             bump: 0,
             upper: size,
         }
+    }
+
+    pub fn store(&self) -> &S {
+        &self.store
     }
 
     pub fn allocated_bytes(&self) -> u64 {
@@ -39,11 +114,11 @@ impl FreeList {
     }
 
     pub fn free_bytes(&self) -> u64 {
-        self.by_offset.values().copied().sum()
+        self.store.sum_bytes()
     }
 
     pub fn unused_range_count(&self) -> u32 {
-        self.by_offset.len() as u32
+        self.store.len() as u32
     }
 
     pub fn alloc(&mut self, size: u64, align: u64, flags: u32) -> Option<u64> {
@@ -51,6 +126,9 @@ impl FreeList {
             return None;
         }
         let align = align.max(1);
+        if !align.is_power_of_two() {
+            return None;
+        }
         if self.linear {
             return self.alloc_linear(size, align, flags);
         }
@@ -58,21 +136,23 @@ impl FreeList {
         let min_offset = strategy == 0x40000;
         let best_fit = strategy == 0x10000 || strategy == 0;
         let mut first: Option<(u64, u64)> = None;
-        let mut best: Option<(u64, u64, u64)> = None; // (waste, offset, aligned)
-        for (&off, &len) in &self.by_offset {
-            let aligned = align_up(off, align);
-            if aligned < off {
-                continue;
-            }
+        let mut best: Option<(u64, u64, u64)> = None; // (metric, offset, aligned)
+        self.store.for_each(|off, len| {
+            let Some(aligned) = checked_align_up(off, align) else {
+                return true;
+            };
             let pad = aligned - off;
-            if pad + size > len {
-                continue;
+            let Some(need) = pad.checked_add(size) else {
+                return true;
+            };
+            if need > len {
+                return true;
             }
             if !best_fit && !min_offset {
                 first = Some((off, aligned));
-                break;
+                return false;
             }
-            let waste = len - (pad + size);
+            let waste = len - need;
             let pick = if min_offset { aligned } else { waste };
             match best {
                 None => best = Some((pick, off, aligned)),
@@ -82,7 +162,8 @@ impl FreeList {
                 Some((w, _, _)) if best_fit && pick < w => best = Some((waste, off, aligned)),
                 _ => {}
             }
-        }
+            true
+        });
         if let Some((off, aligned)) = first {
             return Some(self.take(off, aligned, size));
         }
@@ -91,20 +172,16 @@ impl FreeList {
 
     fn alloc_linear(&mut self, size: u64, align: u64, flags: u32) -> Option<u64> {
         if flags & 0x40 != 0 {
-            // upper stack
-            let end = self.upper;
-            let aligned_end = align_down(end, align);
-            if aligned_end < size || aligned_end - size < self.bump {
-                return None;
-            }
-            let start = aligned_end - size;
+            // upper stack: align the returned start address down to `align`
+            let raw_start = self.upper.checked_sub(size)?;
+            let start = align_down(raw_start, align);
             if start < self.bump {
                 return None;
             }
             self.upper = start;
             return Some(start);
         }
-        let start = align_up(self.bump, align);
+        let start = checked_align_up(self.bump, align)?;
         let end = start.checked_add(size)?;
         if end > self.upper {
             return None;
@@ -114,15 +191,15 @@ impl FreeList {
     }
 
     fn take(&mut self, free_off: u64, aligned: u64, size: u64) -> u64 {
-        let len = self.by_offset.remove(&free_off).unwrap();
+        let len = self.store.remove(free_off).unwrap();
         let lead = aligned - free_off;
         let trail_off = aligned + size;
         let trail = (free_off + len).saturating_sub(trail_off);
         if lead > 0 {
-            self.by_offset.insert(free_off, lead);
+            self.store.insert(free_off, lead);
         }
         if trail > 0 {
-            self.by_offset.insert(trail_off, trail);
+            self.store.insert(trail_off, trail);
         }
         aligned
     }
@@ -131,42 +208,34 @@ impl FreeList {
         if self.linear || size == 0 {
             return;
         }
+        let Some(end) = offset.checked_add(size) else {
+            return;
+        };
         let mut start = offset;
         let mut len = size;
-        let prev = self
-            .by_offset
-            .range(..offset)
-            .next_back()
-            .map(|(&o, &l)| (o, l));
-        if let Some((poff, plen)) = prev {
-            if poff + plen == offset {
-                self.by_offset.remove(&poff);
+        if let Some((poff, plen)) = self.store.prev_before(offset) {
+            if poff.checked_add(plen) == Some(offset) {
+                self.store.remove(poff);
                 start = poff;
                 len += plen;
             }
         }
-        let next = self
-            .by_offset
-            .range(offset + 1..)
-            .next()
-            .map(|(&o, &l)| (o, l));
-        if let Some((noff, nlen)) = next {
-            if start + len == noff {
-                self.by_offset.remove(&noff);
+        if let Some((noff, nlen)) = self.store.next_after(offset) {
+            if start.checked_add(len) == Some(noff) {
+                self.store.remove(noff);
                 len += nlen;
             }
         }
-        // also if we abut exactly offset key
-        if let Some(nlen) = self.by_offset.remove(&(offset + size)) {
+        if let Some(nlen) = self.store.remove(end) {
             len += nlen;
         }
-        self.by_offset.insert(start, len);
+        self.store.insert(start, len);
     }
 
     pub fn clear(&mut self) {
-        self.by_offset.clear();
+        self.store.clear();
         if !self.linear && self.total > 0 {
-            self.by_offset.insert(0, self.total);
+            self.store.insert(0, self.total);
         }
         self.bump = 0;
         self.upper = self.total;
@@ -179,6 +248,14 @@ impl FreeList {
             self.free_bytes() == self.total
         }
     }
+}
+
+pub fn checked_align_up(x: u64, align: u64) -> Option<u64> {
+    let a = align.max(1);
+    if !a.is_power_of_two() {
+        return None;
+    }
+    x.checked_add(a - 1).map(|y| y & !(a - 1))
 }
 
 pub fn align_up(x: u64, align: u64) -> u64 {
@@ -208,14 +285,20 @@ mod tests {
         f.free(b, 200);
         f.free(c, 100);
         assert_eq!(f.free_bytes(), 1000);
+        assert_eq!(f.unused_range_count(), 1);
     }
 
     #[test]
-    fn linear_bump() {
+    fn linear_bump_lower_and_upper_aligned() {
         let mut f = FreeList::new(1000, true);
         let a = f.alloc(100, 8, 0).unwrap();
         let b = f.alloc(100, 8, 0).unwrap();
         assert!(b > a);
+        // Upper stack with size not multiple of align must still be aligned!
+        let u = f.alloc(13, 16, 0x40).unwrap();
+        assert_eq!(u % 16, 0);
+        assert!(u + 13 <= 1000);
+        assert!(u >= b + 100);
         assert!(f.alloc(1000, 1, 0).is_none());
     }
 }

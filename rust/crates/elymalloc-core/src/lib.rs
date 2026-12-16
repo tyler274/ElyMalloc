@@ -161,6 +161,19 @@ pub fn align_up(x: usize, align: usize) -> usize {
     (x + (align - 1)) & !(align - 1)
 }
 
+/// Overflow-checked power-of-two upward alignment. Returns `None` if `align`
+/// is zero, not a power of two, or rounding `x` up would overflow `usize`.
+#[inline]
+pub const fn checked_align_up(x: usize, align: usize) -> Option<usize> {
+    if align == 0 || !align.is_power_of_two() {
+        return None;
+    }
+    match x.checked_add(align - 1) {
+        Some(y) => Some(y & !(align - 1)),
+        None => None,
+    }
+}
+
 /// Process init: OS page size, size-class table, page map, option defaults, `pthread_atfork`.
 ///
 /// Idempotent and re-entrant. Nested allocation during init / TLS key

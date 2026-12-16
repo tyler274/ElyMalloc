@@ -13,10 +13,11 @@ use crate::os;
 use crate::spin::SpinLock;
 use crate::sync::{
     AtomicBool as QuotaAtomicBool, AtomicU64 as QuotaAtomicU64, AtomicUsize as QuotaAtomicUsize,
+    Ordering as SyncOrdering,
 };
 use crate::{align_up, SLICE_SIZE};
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 pub const ARENA_MAGIC: u32 = 0x4D494152; // 'MIAR'
 pub const ARENA_MIN_SIZE: usize = 32 * 1024 * 1024;
@@ -171,8 +172,9 @@ impl ArenaQuota {
     #[inline]
     pub fn try_charge(&self, bytes: usize) -> bool {
         let max = self.max_bytes.load(Ordering::Acquire);
-        let mut cur = self.live_bytes.load(Ordering::Relaxed);
-        loop {
+        #[cfg(kani)]
+        {
+            let cur = self.live_bytes.load(Ordering::Relaxed);
             let Some(next) = cur.checked_add(bytes) else {
                 self.quota_rejections.fetch_add(1, Ordering::Relaxed);
                 return false;
@@ -181,40 +183,61 @@ impl ArenaQuota {
                 self.quota_rejections.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
-            #[cfg(any(kani, all(test, loom)))]
-            let res =
-                self.live_bytes
-                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(any(kani, all(test, loom))))]
-            let res = self.live_bytes.compare_exchange_weak(
-                cur,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            match res {
-                Ok(_) => {
-                    self.alloc_count.fetch_add(1, Ordering::Relaxed);
-                    #[cfg(all(test, loom))]
-                    {
-                        let mut p = self.peak_bytes.load(Ordering::Relaxed);
-                        while next > p {
-                            match self.peak_bytes.compare_exchange(
-                                p,
-                                next,
-                                Ordering::AcqRel,
-                                Ordering::Acquire,
-                            ) {
-                                Ok(_) => break,
-                                Err(actual) => p = actual,
+            self.live_bytes.store(next, Ordering::Release);
+            self.alloc_count.fetch_add(1, Ordering::Relaxed);
+            self.peak_bytes.fetch_max(next, Ordering::AcqRel);
+            return true;
+        }
+        #[cfg(not(kani))]
+        {
+            let mut cur = self.live_bytes.load(Ordering::Relaxed);
+            loop {
+                let Some(next) = cur.checked_add(bytes) else {
+                    self.quota_rejections.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                };
+                if next > max {
+                    self.quota_rejections.fetch_add(1, Ordering::Relaxed);
+                    return false;
+                }
+                #[cfg(all(test, loom))]
+                let res = self.live_bytes.compare_exchange(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                #[cfg(not(all(test, loom)))]
+                let res = self.live_bytes.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                match res {
+                    Ok(_) => {
+                        self.alloc_count.fetch_add(1, Ordering::Relaxed);
+                        #[cfg(all(test, loom))]
+                        {
+                            let mut p = self.peak_bytes.load(Ordering::Relaxed);
+                            while next > p {
+                                match self.peak_bytes.compare_exchange(
+                                    p,
+                                    next,
+                                    Ordering::AcqRel,
+                                    Ordering::Acquire,
+                                ) {
+                                    Ok(_) => break,
+                                    Err(actual) => p = actual,
+                                }
                             }
                         }
+                        #[cfg(not(all(test, loom)))]
+                        self.peak_bytes.fetch_max(next, Ordering::AcqRel);
+                        return true;
                     }
-                    #[cfg(not(all(test, loom)))]
-                    self.peak_bytes.fetch_max(next, Ordering::AcqRel);
-                    return true;
+                    Err(actual) => cur = actual,
                 }
-                Err(actual) => cur = actual,
             }
         }
     }
@@ -235,23 +258,36 @@ impl ArenaQuota {
         if bytes == 0 {
             return 0;
         }
-        let mut cur = self.live_bytes.load(Ordering::Relaxed);
-        loop {
+        #[cfg(kani)]
+        {
+            let cur = self.live_bytes.load(Ordering::Relaxed);
             let next = cur.saturating_sub(bytes);
-            #[cfg(any(kani, all(test, loom)))]
-            let res =
-                self.live_bytes
-                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(any(kani, all(test, loom))))]
-            let res = self.live_bytes.compare_exchange_weak(
-                cur,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            match res {
-                Ok(_) => return cur - next,
-                Err(actual) => cur = actual,
+            self.live_bytes.store(next, Ordering::Release);
+            return cur - next;
+        }
+        #[cfg(not(kani))]
+        {
+            let mut cur = self.live_bytes.load(Ordering::Relaxed);
+            loop {
+                let next = cur.saturating_sub(bytes);
+                #[cfg(all(test, loom))]
+                let res = self.live_bytes.compare_exchange(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                #[cfg(not(all(test, loom)))]
+                let res = self.live_bytes.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                match res {
+                    Ok(_) => return cur - next,
+                    Err(actual) => cur = actual,
+                }
             }
         }
     }
@@ -269,23 +305,35 @@ impl ArenaQuota {
     #[inline]
     pub fn rollback_charge_checked(&self, bytes: usize, count_rejection: bool) -> usize {
         let released = self.release_checked(bytes);
-        let mut cur = self.alloc_count.load(Ordering::Relaxed);
-        loop {
+        #[cfg(kani)]
+        {
+            let cur = self.alloc_count.load(Ordering::Relaxed);
             let next = cur.saturating_sub(1);
-            #[cfg(any(kani, all(test, loom)))]
-            let res =
-                self.alloc_count
-                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(any(kani, all(test, loom))))]
-            let res = self.alloc_count.compare_exchange_weak(
-                cur,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            match res {
-                Ok(_) => break,
-                Err(actual) => cur = actual,
+            self.alloc_count.store(next, Ordering::Release);
+        }
+        #[cfg(not(kani))]
+        {
+            let mut cur = self.alloc_count.load(Ordering::Relaxed);
+            loop {
+                let next = cur.saturating_sub(1);
+                #[cfg(all(test, loom))]
+                let res = self.alloc_count.compare_exchange(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                #[cfg(not(all(test, loom)))]
+                let res = self.alloc_count.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                match res {
+                    Ok(_) => break,
+                    Err(actual) => cur = actual,
+                }
             }
         }
         if count_rejection {
@@ -329,26 +377,42 @@ impl ArenaQuota {
     pub fn rollback_to_checkpoint(&self, checkpoint_live_bytes: usize) -> usize {
         let max = self.max_bytes.load(Ordering::Acquire);
         let cap = checkpoint_live_bytes.min(max);
-        let mut cur = self.live_bytes.load(Ordering::Relaxed);
-        loop {
+        #[cfg(kani)]
+        {
+            let cur = self.live_bytes.load(Ordering::Relaxed);
             let next = cur.min(cap);
             if next == cur {
                 return 0;
             }
-            #[cfg(any(kani, all(test, loom)))]
-            let res =
-                self.live_bytes
-                    .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(any(kani, all(test, loom))))]
-            let res = self.live_bytes.compare_exchange_weak(
-                cur,
-                next,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            );
-            match res {
-                Ok(_) => return cur - next,
-                Err(actual) => cur = actual,
+            self.live_bytes.store(next, Ordering::Release);
+            cur - next
+        }
+        #[cfg(not(kani))]
+        {
+            let mut cur = self.live_bytes.load(Ordering::Relaxed);
+            loop {
+                let next = cur.min(cap);
+                if next == cur {
+                    return 0;
+                }
+                #[cfg(all(test, loom))]
+                let res = self.live_bytes.compare_exchange(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                #[cfg(not(all(test, loom)))]
+                let res = self.live_bytes.compare_exchange_weak(
+                    cur,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
+                match res {
+                    Ok(_) => return cur - next,
+                    Err(actual) => cur = actual,
+                }
             }
         }
     }
@@ -380,7 +444,7 @@ pub struct Arena {
     pub size: usize,
     pub subproc: *mut crate::subproc::Subproc,
     pub numa_node: i32,
-    bump: AtomicUsize,
+    bump: QuotaAtomicUsize,
     next: *mut Arena,
     /// Backed by explicit large/huge OS pages (`MAP_HUGETLB`): pinned, never
     /// purged (C `memid.is_pinned`).
@@ -549,7 +613,7 @@ unsafe fn register_with_config(
     (*a).subproc = crate::subproc::current_ptr();
     (*a).numa_node = numa_node;
     (*a).is_large = is_large;
-    (*a).bump = AtomicUsize::new(0);
+    (*a).bump = QuotaAtomicUsize::new(0);
     (*a).quota = ArenaQuota::new(config);
     crate::stats::arena_add();
     loop {
@@ -693,24 +757,53 @@ impl Arena {
         if !align.is_power_of_two() {
             return None;
         }
-        let size = align_up(size, min_slice);
+        let size = crate::checked_align_up(size, min_slice)?;
         loop {
-            let pos = self.bump.load(Ordering::Relaxed);
+            let pos = self.bump.load(SyncOrdering::Relaxed);
             let (aligned, new_pos) = layout::arena_bump_next(pos, size, align, self.size)?;
-            if self
-                .bump
-                .compare_exchange_weak(pos, new_pos, Ordering::AcqRel, Ordering::Relaxed)
-                .is_ok()
-            {
+            #[cfg(any(kani, all(test, loom)))]
+            let res = self.bump.compare_exchange(
+                pos,
+                new_pos,
+                SyncOrdering::AcqRel,
+                SyncOrdering::Relaxed,
+            );
+            #[cfg(not(any(kani, all(test, loom))))]
+            let res = self.bump.compare_exchange_weak(
+                pos,
+                new_pos,
+                SyncOrdering::AcqRel,
+                SyncOrdering::Relaxed,
+            );
+            if res.is_ok() {
                 return Some((aligned, size));
             }
+        }
+    }
+
+    /// Construct a minimal standalone `Arena` for Loom SMP testing of [`Self::try_bump_offset`].
+    #[cfg(all(test, loom))]
+    pub(crate) fn new_loom_test(size: usize) -> Self {
+        Self {
+            magic: ARENA_MAGIC,
+            exclusive: true,
+            committed: true,
+            owned: false,
+            base: ptr::null_mut(),
+            size,
+            subproc: ptr::null_mut(),
+            numa_node: -1,
+            bump: QuotaAtomicUsize::new(0),
+            next: ptr::null_mut(),
+            is_large: false,
+            quota: ArenaQuota::new(ArenaConfig::unlimited()),
         }
     }
 
     /// Bytes carved so far from this arena's slice bump cursor.
     #[inline]
     pub fn bump_offset_ref(&self) -> usize {
-        self.bump.load(Ordering::Acquire)
+        self.bump.load(SyncOrdering::Acquire)
     }
 
     /// Telemetry snapshot for this arena.
@@ -728,7 +821,7 @@ impl Arena {
     /// Reset this arena's slice bump cursor back to `0`.
     #[inline]
     pub fn reset_bump_ref(&self) {
-        self.bump.store(0, Ordering::Release);
+        self.bump.store(0, SyncOrdering::Release);
     }
 }
 
@@ -878,7 +971,7 @@ pub unsafe fn manage_with_config(
     (*a).size = usable;
     (*a).subproc = crate::subproc::current_ptr();
     (*a).numa_node = if numa_node < 0 { -1 } else { numa_node };
-    (*a).bump = AtomicUsize::new(0);
+    (*a).bump = QuotaAtomicUsize::new(0);
     (*a).quota = ArenaQuota::new(config);
     loop {
         let old = LIST.load(Ordering::Acquire);

@@ -365,6 +365,12 @@ unsafe impl Platform for KaniPlatform {
     }
 }
 
+/// Read the modeled errno value for Kani verification harnesses.
+#[inline]
+pub fn get_errno() -> i32 {
+    ERRNO.load(Ordering::Relaxed)
+}
+
 /// Run dtors for the current tid and clear its slots.
 pub fn thread_exit() {
     let t = tid_index();

@@ -238,9 +238,10 @@ unsafe fn encode_ptr(page: *const Page, p: *mut Block) -> usize {
 
 /// Decode `block.next` and abort if the pointer is outside this page.
 ///
-/// Provenance rebuild is [`ptrx::with_exposed`]; range checks are
-/// [`contains`] / [`is_block_start`] ([`layout`] integers, Kani
-/// `decode_then_range`). Corruption is [`os::efault`] (`page_corrupt_next_panics`).
+/// Range checks use [`layout::in_range`] / [`layout::is_block_start`] and
+/// rebuild the pointer via `(*page).area.add(decoded - start)` so strict
+/// pointer provenance (Miri / CBMC) stays anchored to the page's block area.
+/// Corruption is [`os::efault`] (`page_corrupt_next_always_aborts`).
 ///
 /// # Safety
 /// `page` and `block` must be live; `block` belongs to `page`.
@@ -253,12 +254,18 @@ pub unsafe fn block_next(page: *mut Page, block: *mut Block) -> *mut Block {
     if decoded == ptrx::addr(page as *const Page) {
         return ptr::null_mut();
     }
-    // Encrypted next pointers are addresses, not live references.
-    let p: *mut Block = ptrx::with_exposed(decoded);
-    if !contains(page, p.cast()) || !is_block_start(page, p.cast()) {
+    let area = (*page).area;
+    let start = ptrx::addr(area);
+    let bs = (*page).block_size;
+    let len = ((*page).capacity as usize).saturating_mul(bs);
+    if area.is_null()
+        || decoded == 0
+        || !layout::in_range(start, len, decoded)
+        || !layout::is_block_start(start, len, bs, decoded)
+    {
         os::efault();
     }
-    p
+    area.add(decoded - start) as *mut Block
 }
 
 /// Encode `next` (or the page address for null) into `block.next`.
@@ -353,7 +360,11 @@ pub(crate) unsafe fn init_local_free(
     bsize: usize,
     capacity: usize,
 ) {
-    const MAX_SLICES: usize = 64;
+    #[cfg(kani)]
+    const MAX_SHIFT: usize = 3; // 8 slices (sufficient for Kani's bounded page capacities)
+    #[cfg(not(kani))]
+    const MAX_SHIFT: usize = 6; // 64 slices (production)
+    const MAX_SLICES: usize = 1usize << MAX_SHIFT;
     (*page).local_free = ptr::null_mut();
     if capacity == 0 || area.is_null() || bsize == 0 {
         return;
@@ -368,12 +379,10 @@ pub(crate) unsafe fn init_local_free(
         }
         return;
     }
-    let mut shift = 6usize;
-    while (capacity >> shift) == 0 {
-        shift -= 1;
-    }
+    let shift = ((usize::BITS as usize - 1) - (capacity.leading_zeros() as usize)).min(MAX_SHIFT);
     let slice_count = 1usize << shift;
-    let slice_extend = capacity / slice_count;
+    let slice_mask = slice_count - 1;
+    let slice_extend = capacity >> shift;
     let mut blocks = [ptr::null_mut::<Block>(); MAX_SLICES];
     let mut counts = [0usize; MAX_SLICES];
     let mut i = 0;
@@ -382,10 +391,10 @@ pub(crate) unsafe fn init_local_free(
         counts[i] = slice_extend;
         i += 1;
     }
-    counts[slice_count - 1] += capacity % slice_count;
+    counts[slice_count - 1] += capacity & slice_mask;
 
     let mut rnd = (*page).key1 | 1;
-    let mut current = rnd % slice_count;
+    let mut current = rnd & slice_mask;
     counts[current] -= 1;
     let free_start = blocks[current];
     rnd = shuffle_usize(rnd);
@@ -785,12 +794,12 @@ pub unsafe fn push_thread_free(page: *mut Page, ptr: *mut u8) {
     loop {
         let old = (*page).thread_free.load(Ordering::Relaxed);
         block_set_next(page, b, old);
-        #[cfg(all(test, loom))]
+        #[cfg(any(kani, all(test, loom)))]
         let res =
             (*page)
                 .thread_free
                 .compare_exchange(old, b, Ordering::Release, Ordering::Relaxed);
-        #[cfg(not(all(test, loom)))]
+        #[cfg(not(any(kani, all(test, loom))))]
         let res =
             (*page)
                 .thread_free
@@ -1037,8 +1046,13 @@ pub unsafe fn block_start_of(page: *mut Page, ptr: *const u8) -> *mut u8 {
     if page.is_null() || ptr.is_null() {
         return ptr::null_mut();
     }
+    let area = (*page).area;
+    if area.is_null() {
+        return ptr::null_mut();
+    }
+    let start = ptrx::addr(area);
     match (*page).block_start_addr(ptrx::addr(ptr)) {
-        Some(a) => ptrx::with_exposed(a),
+        Some(a) => area.add(a - start),
         None => ptr::null_mut(),
     }
 }

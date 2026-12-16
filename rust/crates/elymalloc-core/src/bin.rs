@@ -25,10 +25,10 @@ const fn min_usize(a: usize, b: usize) -> usize {
     }
 }
 
-/// Words needed for `size` (C `_mi_wsize_from_size`).
+/// Words needed for `size` (C `_mi_wsize_from_size`), overflow-free for all `usize`.
 #[inline]
 pub const fn wsize_from_size(size: usize) -> usize {
-    (size + PTR_SIZE - 1) / PTR_SIZE
+    (size / PTR_SIZE) + if (size % PTR_SIZE) != 0 { 1 } else { 0 }
 }
 
 /// C `MI_ALIGN4W`: 32-bit with 16-byte `max_align_t`.
@@ -129,17 +129,27 @@ pub fn bin_size(bin: usize) -> usize {
 /// Largest usable user size in the size class used for a request of `size`.
 /// Allocating `good_size(n)` lands in the same block size class as `n`
 /// (`mi_allocated_size(malloc(g)) == mi_allocated_size(malloc(n))` and
-/// `mi_usable_size(malloc(g)) == g`).
+/// `mi_usable_size(malloc(g)) == g`). Matches C `mi_good_size`: requests above
+/// `MAX_ALLOC - PADDING_SIZE` are returned unchanged without overflowing.
 #[inline]
 pub fn good_size(size: usize) -> usize {
+    if !crate::layout::max_alloc_ok(size) {
+        return size;
+    }
     let req = if size == 0 { crate::PTR_SIZE } else { size };
     let need = req.saturating_add(crate::PADDING_SIZE);
     let block = if need > LARGE_MAX_OBJ_SIZE {
-        crate::align_up(need, crate::os::page_size())
+        match crate::checked_align_up(need, crate::os::page_size()) {
+            Some(b) => b,
+            None => return size,
+        }
     } else {
         let bin = bin_for_size(need);
         if bin >= BIN_HUGE {
-            crate::align_up(need, crate::os::page_size())
+            match crate::checked_align_up(need, crate::os::page_size()) {
+                Some(b) => b,
+                None => return size,
+            }
         } else {
             bin_size(bin)
         }
@@ -236,5 +246,45 @@ mod tests {
             naive[1] = PTR_SIZE;
         }
         assert_eq!(fast, naive);
+    }
+
+    #[test]
+    fn wsize_and_good_size_overflow_safe() {
+        assert_eq!(wsize_from_size(0), 0);
+        assert_eq!(wsize_from_size(1), 1);
+        assert_eq!(wsize_from_size(PTR_SIZE), 1);
+        assert_eq!(wsize_from_size(PTR_SIZE + 1), 2);
+        assert_eq!(wsize_from_size(usize::MAX), (usize::MAX / PTR_SIZE) + 1);
+        assert_eq!(bin_for_size(usize::MAX), BIN_HUGE);
+        assert_eq!(bin_for_size(usize::MAX - PTR_SIZE + 1), BIN_HUGE);
+
+        let max_ok = crate::MAX_ALLOC - crate::PADDING_SIZE;
+        assert_eq!(good_size(usize::MAX), usize::MAX);
+        assert_eq!(good_size(usize::MAX - 4095), usize::MAX - 4095);
+        assert_eq!(good_size(max_ok + 1), max_ok + 1);
+        assert!(good_size(max_ok) >= max_ok);
+
+        for n in [
+            0usize,
+            1,
+            7,
+            8,
+            16,
+            24,
+            32,
+            48,
+            1024,
+            65536,
+            LARGE_MAX_OBJ_SIZE,
+            LARGE_MAX_OBJ_SIZE + 1,
+        ] {
+            let g = good_size(n);
+            assert!(g >= n, "good_size({n}) = {g} < {n}");
+            assert_eq!(good_size(g), g, "good_size({n}) = {g} not idempotent");
+            assert_eq!(
+                bin_for_size(g + crate::PADDING_SIZE),
+                bin_for_size(n.max(1) + crate::PADDING_SIZE)
+            );
+        }
     }
 }

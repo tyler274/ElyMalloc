@@ -3,9 +3,9 @@
 //! Provides:
 //! - [`ElyMalloc`]: process-wide allocator handle (implements `GlobalAlloc` and,
 //!   with `--features allocator-api` on Rust 1.100+, `core::alloc::Allocator`).
-//! - [`HeapAlloc`]: RAII first-class [`Heap`](crate::Heap) handle suitable for
+//! - [`HeapAlloc`]: RAII first-class [`Heap`] handle suitable for
 //!   isolated subsystem heaps (`Box::new_in`, `Vec::new_in`).
-//! - [`ArenaAlloc`]: RAII exclusive [`Arena`](crate::Arena) + [`Heap`](crate::Heap)
+//! - [`ArenaAlloc`]: RAII exclusive [`Arena`] + [`Heap`]
 //!   handle backed by either an OS reservation or caller-owned contiguous memory
 //!   (e.g. kernel DMA buffers or bounded UEFI pools). Allocations never escape
 //!   the arena and return OOM cleanly on exhaustion.
@@ -391,7 +391,7 @@ impl HeapAlloc {
     }
 
     /// Temporarily make this heap's inner theap the current thread's default
-    /// for the duration of `f`, restoring the previous default via [`DropGuard`]
+    /// for the duration of `f`, restoring the previous default via `DropGuard`
     /// even on unwind / early return.
     ///
     /// # Safety
@@ -568,7 +568,7 @@ impl ArenaAlloc {
     /// Reserve an OS-backed exclusive arena of `size` bytes (rounded up to
     /// [`SLICE_SIZE`](crate::SLICE_SIZE)) and attach an exclusive heap.
     ///
-    /// Uses [`DropGuard`] to unmap the reserved arena automatically if heap
+    /// Uses `DropGuard` to unmap the reserved arena automatically if heap
     /// creation fails.
     pub fn reserve(size: usize, commit: bool, allow_large: bool) -> Option<Self> {
         Self::reserve_with_config(size, commit, allow_large, ArenaConfig::unlimited())
