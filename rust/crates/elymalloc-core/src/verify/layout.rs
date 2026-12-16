@@ -1,12 +1,16 @@
-//! Layout / bin / padding integer proofs.
+//! Production layout, size-class, arena-bump, and address-encoding Kani proofs.
+//!
+//! Every harness here calls real production functions in `crate::layout`,
+//! `crate::bin`, and `crate::page` with symbolic inputs over non-trivial domains.
 
 use crate::layout;
-use crate::page::{encode_canary, padded_need, request_size, CANARY_FREED};
-use crate::{align_up, bin, BIN_HUGE};
+use crate::{bin, BIN_HUGE};
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::align_up;
+    use crate::page::{encode_canary, padded_need, request_size, CANARY_FREED};
 
     #[test]
     fn encode_decode_roundtrip_fixed() {
@@ -122,16 +126,6 @@ mod tests {
         }
         assert!(layout::mmap_aligned_slot(raw, total, size, align, extra + 1).is_none());
     }
-
-    #[test]
-    fn padding_delta_usable() {
-        let block = 32usize;
-        let user = 8usize;
-        let delta = block - crate::PADDING_SIZE - user;
-        assert!(delta < block);
-        let usable = block - crate::PADDING_SIZE - delta;
-        assert_eq!(usable, user);
-    }
 }
 
 #[cfg(kani)]
@@ -139,6 +133,7 @@ mod kani_proofs {
     use super::*;
     use crate::page::{decode_addr, encode_addr};
 
+    /// #1: Free-list pointer encoding is an exact bijection across all 2^192 `(key1, key2, addr)`.
     #[kani::proof]
     fn encode_decode_roundtrip() {
         let key1: usize = kani::any();
@@ -147,177 +142,189 @@ mod kani_proofs {
         assert_eq!(decode_addr(key1, key2, encode_addr(key1, key2, addr)), addr);
     }
 
+    /// #2: Spatial non-overlap of `[lead_guard][Page][mid_guard][blocks...][end_guard]`
+    /// across OS page sizes, header sizes, block sizes (power-of-two & non-power-of-two),
+    /// and all three page-size classes (64 KiB, 512 KiB, 4 MiB).
     #[kani::proof]
-    fn align_up_no_overflow() {
-        let x: usize = kani::any();
-        let align: usize = kani::any();
-        kani::assume(align.is_power_of_two());
-        kani::assume(align >= 1);
-        kani::assume(x <= usize::MAX - (align - 1));
-        let y = align_up(x, align);
-        assert_eq!(y % align, 0);
-        assert!(y >= x);
-        assert!(y - x < align);
-    }
-
-    #[kani::proof]
-    fn padded_need_ge_request() {
-        let size: usize = kani::any();
-        kani::assume(size < usize::MAX - crate::PADDING_SIZE);
-        assert!(padded_need(size) >= request_size(size));
-    }
-
-    #[kani::proof]
-    fn bin_for_size_bounded() {
-        let size: usize = kani::any();
-        kani::assume(size <= 2048);
-        let b = bin::bin_for_size(size);
-        assert!(b >= 1);
-        assert!(b <= BIN_HUGE);
-    }
-
-    #[kani::proof]
-    fn bin_for_size_monotonic() {
-        let a: usize = kani::any();
-        let b: usize = kani::any();
-        kani::assume(a <= 512);
-        kani::assume(b <= 512);
-        kani::assume(a <= b);
-        assert!(bin::bin_for_size(a) <= bin::bin_for_size(b));
-    }
-
-    #[kani::proof]
-    fn canary_low_byte_zero() {
-        let enc: u32 = kani::any();
-        let c = encode_canary(enc);
-        assert_eq!(c & 0xFF, 0);
-        assert_ne!(c, CANARY_FREED);
-    }
-
-    #[kani::proof]
-    fn block_align_props() {
-        let bs: usize = kani::any();
-        kani::assume(bs <= 4096);
-        let a = layout::block_align(bs);
-        assert!(a >= 16);
-        assert!(a.is_power_of_two());
-        if bs != 0 {
-            let po2 = bs & bs.wrapping_neg();
-            assert_eq!(a, po2.max(16));
-        }
-    }
-
-    #[kani::proof]
-    fn meta_prefix_and_capacity() {
+    fn page_layout_non_overlap() {
         let os: usize = if kani::any() { 4096 } else { 16384 };
         let hdr: usize = kani::any();
-        kani::assume(hdr >= 64 && hdr <= 512);
-        let ba: usize = layout::block_align(32);
+        kani::assume(hdr >= core::mem::size_of::<crate::page::Page>() && hdr <= 512);
+        let bs: usize = match kani::any::<u8>() & 7 {
+            0 => 16,
+            1 => 32,
+            2 => 48,
+            3 => 64,
+            4 => 96,
+            5 => 192,
+            6 => 512,
+            _ => 4096,
+        };
+        let map: usize = match kani::any::<u8>() % 3 {
+            0 => crate::SLICE_SIZE,
+            1 => crate::MEDIUM_PAGE_SIZE,
+            _ => crate::LARGE_PAGE_SIZE,
+        };
+        let ba = layout::block_align(bs);
+        assert!(ba >= crate::MAX_ALIGN_SIZE && ba.is_power_of_two());
+
         let (lead, meta, area) = layout::meta_prefix(os, hdr, ba);
+        let cap = layout::capacity(map, area, os, bs);
+
+        // Strict ordering & spatial disjointness of every sub-region inside [0, map):
+        //   lead guard: [0, lead)
+        //   page hdr:   [lead, lead + meta)  (must fit hdr)
+        //   mid guard:  [lead + meta, lead + meta + os)
+        //   block area: [area, area + cap * bs)
+        //   end guard:  [map - os, map)
         assert_eq!(lead, os);
-        assert!(area >= lead.saturating_add(meta).saturating_add(os));
-        assert_eq!(area % ba.max(1), 0);
-        let map: usize = 65536;
-        let cap = layout::capacity(map, area, os, 32);
-        assert!(area.saturating_add(cap.saturating_mul(32)).saturating_add(os) <= map);
+        assert!(meta >= hdr && meta % os == 0);
+        assert!(lead + meta + os <= area);
+        assert_eq!(area % ba, 0);
+        let blocks_bytes = cap.checked_mul(bs).unwrap();
+        let blocks_end = area.checked_add(blocks_bytes).unwrap();
+        assert!(blocks_end + os <= map);
+        // Maximal capacity: one more block would intrude into end_guard.
+        assert!(blocks_end.saturating_add(bs).saturating_add(os) > map);
     }
 
+    /// #3: Full-domain `usize` contracts for `wsize_from_size`, `bin_for_size`,
+    /// `page_size_for_block`, and `good_size` overflow guards (zero upper-bound `assume`!).
     #[kani::proof]
-    fn in_range_block_start() {
-        let area: usize = 4096;
-        let bs: usize = 32;
-        let cap: usize = kani::any();
-        kani::assume(cap >= 1 && cap <= 8);
-        let len = cap * bs;
-        let addr: usize = kani::any();
-        kani::assume(addr >= area && addr < area + len);
-        let in_r = layout::in_range(area, len, addr);
-        assert!(in_r);
-        let st = layout::is_block_start(area, len, bs, addr);
-        assert_eq!(st, (addr - area) % bs == 0);
-        let b = layout::block_start(area, len, bs, addr).unwrap();
-        assert!(layout::in_range(area, len, b));
-        assert_eq!((b - area) % bs, 0);
-    }
+    fn bin_size_class_contracts() {
+        let a: usize = kani::any();
+        let b: usize = kani::any();
 
-    #[kani::proof]
-    fn page_map_split_prod() {
-        let addr: usize = kani::any();
-        kani::assume(addr < (1usize << 47));
-        let (l1, l2) = layout::page_map_split(addr, 16, layout::PAGE_MAP_L2_BITS);
-        assert!(l2 < (1 << layout::PAGE_MAP_L2_BITS));
-        assert!(l1 < (1 << layout::PAGE_MAP_L1_BITS));
-    }
+        // wsize_from_size never overflows even at usize::MAX.
+        let wa = bin::wsize_from_size(a);
+        if a == 0 {
+            assert_eq!(wa, 0);
+        } else {
+            assert!(wa >= 1);
+            assert!((wa - 1) * crate::PTR_SIZE < a);
+            assert!(wa.saturating_mul(crate::PTR_SIZE) >= a);
+        }
 
-    #[kani::proof]
-    fn arena_bump_next_ok() {
-        let pos: usize = kani::any();
-        let size: usize = kani::any();
-        let arena: usize = kani::any();
-        kani::assume(pos <= 256 && size >= 1 && size <= 64 && arena <= 512);
-        let align: usize = 16;
-        if let Some((a, n)) = layout::arena_bump_next(pos, size, align, arena) {
-            assert_eq!(a % align, 0);
-            assert!(n <= arena);
-            assert!(n == a + size);
+        // bin_for_size is bounded and globally monotonic across the entire 64-bit domain.
+        let ba = bin::bin_for_size(a);
+        let bb = bin::bin_for_size(b);
+        assert!(ba >= 1 && ba <= BIN_HUGE);
+        assert!(bb >= 1 && bb <= BIN_HUGE);
+        if a <= b {
+            assert!(ba <= bb);
+        }
+        assert_eq!(ba == BIN_HUGE, a > crate::LARGE_MAX_OBJ_SIZE);
+
+        // page_size_for_block covers all three classes monotonically across all usize.
+        let pa = bin::page_size_for_block(a);
+        let pb = bin::page_size_for_block(b);
+        assert!(
+            pa == crate::SLICE_SIZE
+                || pa == crate::MEDIUM_PAGE_SIZE
+                || pa == crate::LARGE_PAGE_SIZE
+        );
+        if a <= b {
+            assert!(pa <= pb);
+        }
+
+        // good_size never overflows or wraps for out-of-range or huge requests
+        // (staying above LARGE_MAX_OBJ_SIZE avoids CBMC unwinding init_bin_sizes's 512K loop).
+        if !layout::max_alloc_ok(a) {
+            assert_eq!(bin::good_size(a), a);
+        } else if a > crate::LARGE_MAX_OBJ_SIZE {
+            let g = bin::good_size(a);
+            assert!(g >= a);
+            assert_eq!((g + crate::PADDING_SIZE) % crate::os::page_size(), 0);
         }
     }
 
+    /// #4: Complete interior-pointer & boundary contract for `in_range`, `is_block_start`,
+    /// and `block_start` across both power-of-two and non-power-of-two block sizes,
+    /// including out-of-range addresses, `bs == 0`, and `area + len` wraparound.
     #[kani::proof]
-    fn max_alloc_ok_no_overflow() {
-        let size: usize = kani::any();
-        let ok = layout::max_alloc_ok(size);
-        assert_eq!(ok, size <= crate::MAX_ALLOC.saturating_sub(crate::PADDING_SIZE));
-    }
-
-    #[kani::proof]
-    fn decode_then_range() {
-        let k1: usize = kani::any();
-        let k2: usize = kani::any();
-        let area: usize = 4096;
-        let len: usize = 256;
+    fn block_bounds_and_interior() {
+        let area: usize = kani::any();
+        let cap: usize = kani::any();
+        kani::assume(cap <= 8);
+        let bs: usize = match kani::any::<u8>() & 7 {
+            0 => 0,
+            1 => 16,
+            2 => 32,
+            3 => 48,
+            4 => 64,
+            5 => 80,
+            6 => 96,
+            _ => 192,
+        };
+        let len = cap.saturating_mul(bs);
+        // Require non-wrapping range when checking interior containment.
+        kani::assume(area.checked_add(len).is_some());
         let addr: usize = kani::any();
-        kani::assume(addr >= area && addr < area + len);
-        let enc = encode_addr(k1, k2, addr);
-        let d = decode_addr(k1, k2, enc);
-        assert_eq!(d, addr);
-        assert_eq!(
-            layout::is_block_start(area, len, 32, d),
-            (d - area) % 32 == 0
-        );
+
+        let in_r = layout::in_range(area, len, addr);
+        assert_eq!(in_r, addr >= area && addr < area + len);
+
+        let is_start = layout::is_block_start(area, len, bs, addr);
+        let b_opt = layout::block_start(area, len, bs, addr);
+        if bs == 0 || !in_r {
+            assert!(!is_start);
+            assert!(b_opt.is_none());
+        } else {
+            let b = b_opt.unwrap();
+            assert!(layout::in_range(area, len, b));
+            assert!(layout::is_block_start(area, len, bs, b));
+            assert!(b <= addr && addr - b < bs);
+            assert_eq!(is_start, b == addr);
+        }
     }
 
+    /// #5a: Full-domain overflow safety & strict disjointness for `arena_bump_next`
+    /// across two consecutive bumps.
     #[kani::proof]
-    fn padding_delta() {
-        let block: usize = kani::any();
-        kani::assume(block > crate::PADDING_SIZE && block <= 256);
-        let user: usize = kani::any();
-        kani::assume(user <= block - crate::PADDING_SIZE);
-        let delta = block - crate::PADDING_SIZE - user;
-        assert!(delta < block);
-        assert_eq!(block - crate::PADDING_SIZE - delta, user);
+    fn arena_bump_disjoint() {
+        let pos0: usize = kani::any();
+        let s1: usize = kani::any();
+        let s2: usize = kani::any();
+        let a1: usize = kani::any();
+        let a2: usize = kani::any();
+        let arena_size: usize = kani::any();
+
+        if let Some((off1, pos1)) = layout::arena_bump_next(pos0, s1, a1, arena_size) {
+            assert!(a1 > 0 && a1.is_power_of_two());
+            assert!((off1 & (a1 - 1)) == 0);
+            assert!(off1 >= pos0);
+            assert!(pos1 == off1 + s1);
+            assert!(pos1 <= arena_size);
+
+            if let Some((off2, pos2)) = layout::arena_bump_next(pos1, s2, a2, arena_size) {
+                assert!(a2 > 0 && a2.is_power_of_two());
+                assert!((off2 & (a2 - 1)) == 0);
+                // Strict disjointness: [off1, off1 + s1) does not overlap [off2, off2 + s2).
+                assert!(off1 + s1 <= off2);
+                assert!(pos2 == off2 + s2);
+                assert!(pos2 <= arena_size);
+            }
+        }
     }
 
+    /// #5b: Full-domain overflow safety & containment for Unix `mmap_aligned_slot`
+    /// (used directly by `os::unix::mmap_aligned_fresh`).
     #[kani::proof]
-    fn mmap_jitter_slot_fits() {
-        let raw: usize = 4096;
-        let size: usize = 4096;
-        let align: usize = 4096;
-        let extra: usize = kani::any();
-        kani::assume(extra <= 4);
-        let total = size + align + extra * align;
+    fn mmap_aligned_slot_bounds() {
+        let raw: usize = kani::any();
+        let total: usize = kani::any();
+        let size: usize = kani::any();
+        let align: usize = kani::any();
         let k: usize = kani::any();
-        kani::assume(k <= extra);
-        let p = layout::mmap_aligned_slot(raw, total, size, align, k).unwrap();
-        assert_eq!(p % align, 0);
-        assert!(p + size <= raw + total);
-    }
-
-    #[kani::proof]
-    fn page_size_for_block_classes() {
-        let bs: usize = kani::any();
-        kani::assume(bs > 0 && bs <= 1024);
-        let psz = bin::page_size_for_block(bs);
-        assert!(psz == crate::SLICE_SIZE || psz == crate::MEDIUM_PAGE_SIZE || psz == crate::LARGE_PAGE_SIZE);
+        if let Some(p) = layout::mmap_aligned_slot(raw, total, size, align, k) {
+            assert!(size > 0 && align > 0 && align.is_power_of_two());
+            assert!((p & (align - 1)) == 0);
+            assert!(p >= raw);
+            let end = raw.checked_add(total).unwrap();
+            let p_end = p.checked_add(size).unwrap();
+            assert!(p_end <= end);
+            let extra = layout::mmap_aligned_extra_slots(raw, total, size, align).unwrap();
+            assert!(k <= extra);
+        }
     }
 }

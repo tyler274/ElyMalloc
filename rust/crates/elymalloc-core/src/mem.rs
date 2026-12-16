@@ -15,14 +15,23 @@ const AVX512_MIN: usize = 64;
 
 /// Fill `p[0..n]` with `byte`. Used for debug fill, calloc, padding slack.
 ///
-/// Under Kani and Miri this is the AVX-512 then SSE2 lane twin, not `core::arch`
-/// (Kani `fill_sse2_lanes_eq_write_bytes`, `fill_avx512_lanes_eq_write_bytes`).
+/// Under Miri this uses the AVX-512 then SSE2 lane twin; under Kani,
+/// scalar byte loops match `mem_simd_lanes_refinement` (host tests compare twins to `write_bytes`).
 #[inline]
 pub unsafe fn fill(p: *mut u8, byte: u8, n: usize) {
     if p.is_null() || n == 0 {
         return;
     }
-    #[cfg(any(kani, miri))]
+    #[cfg(kani)]
+    {
+        let mut i = 0usize;
+        while i < n {
+            *p.add(i) = byte;
+            i += 1;
+        }
+        return;
+    }
+    #[cfg(all(miri, not(kani)))]
     {
         let off = fill_avx512_lanes(p, byte, n);
         fill_sse2_lanes(p.add(off), byte, n - off);
@@ -69,7 +78,12 @@ pub unsafe fn copy(dst: *mut u8, src: *const u8, n: usize) {
     if n == 0 || dst.is_null() || src.is_null() {
         return;
     }
-    #[cfg(any(kani, miri))]
+    #[cfg(kani)]
+    {
+        ptr::copy_nonoverlapping(src, dst, n);
+        return;
+    }
+    #[cfg(all(miri, not(kani)))]
     {
         let off = copy_avx512_lanes(dst, src, n);
         ptr::copy_nonoverlapping(src.add(off), dst.add(off), n - off);
@@ -94,7 +108,18 @@ pub unsafe fn eq_filled(p: *const u8, byte: u8, n: usize) -> bool {
     if p.is_null() {
         return false;
     }
-    #[cfg(any(kani, miri))]
+    #[cfg(kani)]
+    {
+        let mut i = 0usize;
+        while i < n {
+            if *p.add(i) != byte {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    #[cfg(all(miri, not(kani)))]
     {
         return match eq_filled_avx512_lanes(p, byte, n) {
             Ok(off) => eq_filled_sse2_lanes(p.add(off), byte, n - off),

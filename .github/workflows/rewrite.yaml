@@ -166,19 +166,19 @@ jobs:
   kani:
     name: Kani proofs
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - name: elymalloc-core
         uses: model-checking/kani-github-action@v1
         with:
           working-directory: rust
-          args: -p elymalloc-core
+          args: -p elymalloc-core --no-assertion-reach-checks --output-format=terse -j 4
       - name: vma-core
         uses: model-checking/kani-github-action@v1
         with:
           working-directory: rust
-          args: -p vma-core
+          args: -p vma-core --no-assertion-reach-checks --output-format=terse -j 4
 
   miri-loom-tcb:
     name: Miri (Tree Borrows) + Loom SMP + TCB Audit

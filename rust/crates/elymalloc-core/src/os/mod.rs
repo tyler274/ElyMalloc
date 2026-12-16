@@ -37,7 +37,7 @@ pub use platform::{
 };
 
 #[cfg(kani)]
-pub use kani::{backing_base, region_prot, set_va_bits, switch_thread, thread_exit};
+pub use kani::{get_errno, region_prot};
 
 use core::ffi::c_char;
 use core::sync::atomic::{AtomicU64, Ordering};

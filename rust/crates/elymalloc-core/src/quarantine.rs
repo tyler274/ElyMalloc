@@ -37,6 +37,18 @@ impl<const N: usize> Ring<N> {
         }
     }
 
+    #[cfg(any(test, kani))]
+    #[inline]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    #[cfg(any(test, kani))]
+    #[inline]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
     pub fn contains(&self, ptr: usize) -> bool {
         if ptr == 0 || self.count == 0 {
             return false;
