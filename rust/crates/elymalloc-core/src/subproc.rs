@@ -197,13 +197,37 @@ unsafe extern "C" fn add_heap_stats(h: *mut Heap, arg: *mut core::ffi::c_void) -
     true
 }
 
+impl Subproc {
+    /// Safe `&self` stats snapshot.
+    #[inline]
+    pub fn stats_get_ref(&self, out: &mut Stats) {
+        stats::clear_ref(out);
+        self.stats.copy_into_ref(out);
+    }
+
+    /// Safe `&self` CAS update of the attached profiler.
+    #[inline]
+    pub fn set_profiler_ref(&self, profiler: *mut crate::profile::Profiler) -> bool {
+        if self.magic != SUBPROC_MAGIC {
+            return false;
+        }
+        let previous = if profiler.is_null() {
+            self.profiler.load(Ordering::Acquire)
+        } else {
+            ptr::null_mut()
+        };
+        self.profiler
+            .compare_exchange(previous, profiler, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
 pub unsafe fn stats_get(id: SubprocId, out: *mut Stats, exclusive: bool) -> bool {
     let s = id.ptr;
     if out.is_null() || !is_valid(s) {
         return false;
     }
-    stats::clear(out);
-    (*s).stats.copy_into(out);
+    (*s).stats_get_ref(&mut *out);
     if !exclusive {
         heap::visit_all_heaps(s, add_heap_stats, out as *mut core::ffi::c_void);
     }

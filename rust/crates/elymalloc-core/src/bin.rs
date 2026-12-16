@@ -9,28 +9,21 @@
 //! (C `MI_SMALL/MEDIUM/LARGE_MAX_OBJ_SIZE`). Above [`crate::LARGE_MAX_OBJ_SIZE`]
 //! the huge/singleton path is used.
 
-use crate::spin::SpinLock;
 use crate::{BIN_HUGE, LARGE_MAX_OBJ_SIZE, MAX_ALIGN_SIZE, PTR_SIZE};
-use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 pub const BIN_COUNT: usize = BIN_HUGE + 1;
 pub const LARGE_MAX_OBJ_WSIZE: usize = LARGE_MAX_OBJ_SIZE / PTR_SIZE;
 
-struct BinTable {
-    ready: AtomicBool,
-    lock: SpinLock,
-    sizes: UnsafeCell<[usize; BIN_COUNT]>,
+const BIN_SIZES: [usize; BIN_COUNT] = build_bin_sizes();
+
+#[inline]
+const fn min_usize(a: usize, b: usize) -> usize {
+    if a < b {
+        a
+    } else {
+        b
+    }
 }
-
-// Safety: `sizes` is written once under `lock` before `ready`, then read-only.
-unsafe impl Sync for BinTable {}
-
-static BINS: BinTable = BinTable {
-    ready: AtomicBool::new(false),
-    lock: SpinLock::new(),
-    sizes: UnsafeCell::new([0; BIN_COUNT]),
-};
 
 /// Words needed for `size` (C `_mi_wsize_from_size`).
 #[inline]
@@ -45,7 +38,7 @@ const ALIGN2W: bool = MAX_ALIGN_SIZE > PTR_SIZE && MAX_ALIGN_SIZE <= 2 * PTR_SIZ
 
 /// Size-class index for `size` bytes (C `_mi_bin`). Huge objects return [`BIN_HUGE`].
 #[inline]
-pub fn bin_for_size(size: usize) -> usize {
+pub const fn bin_for_size(size: usize) -> usize {
     let mut wsize = wsize_from_size(size);
     // Round small sizes so block_size is a multiple of MAX_ALIGN_SIZE (except
     // the 1-word bin used for malloc(0)+padding). 24-byte classes are 8-aligned
@@ -72,7 +65,7 @@ pub fn bin_for_size(size: usize) -> usize {
     ((b << 2) + ((wsize >> (b - 2)) & 0x03)) - 3
 }
 
-fn build_bin_sizes() -> [usize; BIN_COUNT] {
+const fn build_bin_sizes() -> [usize; BIN_COUNT] {
     let mut sizes = [0usize; BIN_COUNT];
     // `bin_for_size(sz)` depends only on `wsize = ceil(sz / PTR_SIZE)`.
     // Visit every small word size (`1..=16`) directly, then jump to the largest
@@ -94,8 +87,8 @@ fn build_bin_sizes() -> [usize; BIN_COUNT] {
         let mut q = 0usize;
         while q < 4 {
             let max_w = ((4usize | q) << shift) | low_mask;
-            let max_wsize = max_w.saturating_add(1).min(LARGE_MAX_OBJ_WSIZE);
-            let sz = max_wsize.saturating_mul(PTR_SIZE).min(LARGE_MAX_OBJ_SIZE);
+            let max_wsize = min_usize(max_w.saturating_add(1), LARGE_MAX_OBJ_WSIZE);
+            let sz = min_usize(max_wsize.saturating_mul(PTR_SIZE), LARGE_MAX_OBJ_SIZE);
             let bin = bin_for_size(sz);
             if bin < BIN_HUGE && sz > sizes[bin] {
                 sizes[bin] = sz;
@@ -111,30 +104,17 @@ fn build_bin_sizes() -> [usize; BIN_COUNT] {
     sizes
 }
 
-/// Fill `BIN_SIZES` so `bin_size(b)` is the largest request that maps to `b`.
-pub fn init_bin_sizes() {
-    if BINS.ready.load(Ordering::Acquire) {
-        return;
-    }
-    let _g = BINS.lock.lock();
-    if BINS.ready.load(Ordering::Relaxed) {
-        return;
-    }
-    unsafe {
-        *BINS.sizes.get() = build_bin_sizes();
-    }
-    BINS.ready.store(true, Ordering::Release);
-}
+/// No-op: `BIN_SIZES` is computed at compile time (`const fn`).
+#[inline]
+pub const fn init_bin_sizes() {}
 
 #[allow(dead_code)]
-pub(crate) fn fork_lock() {
-    BINS.lock.lock_raw();
-}
+#[inline]
+pub(crate) const fn fork_lock() {}
 
 #[allow(dead_code)]
-pub(crate) unsafe fn fork_unlock() {
-    BINS.lock.force_unlock();
-}
+#[inline]
+pub(crate) const fn fork_unlock() {}
 
 /// Block size of `bin` (not including a further huge rounding).
 #[inline]
@@ -142,8 +122,7 @@ pub fn bin_size(bin: usize) -> usize {
     if bin >= BIN_HUGE {
         LARGE_MAX_OBJ_SIZE
     } else {
-        init_bin_sizes();
-        unsafe { (*BINS.sizes.get())[bin] }
+        BIN_SIZES[bin]
     }
 }
 

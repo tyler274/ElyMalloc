@@ -47,10 +47,7 @@ pub fn capacity(map_size: usize, area_off: usize, end_guard: usize, block_size: 
     if block_size == 0 {
         return 0;
     }
-    map_size
-        .saturating_sub(area_off)
-        .saturating_sub(end_guard)
-        / block_size
+    map_size.saturating_sub(area_off).saturating_sub(end_guard) / block_size
 }
 
 /// `addr` is in `[start, start+len)` without wrapping `start+len`.
@@ -162,4 +159,92 @@ pub fn mmap_aligned_slot(
         return None;
     }
     Some(chosen)
+}
+
+/// Validate `posix_memalign` alignment: power of two and at least `PTR_SIZE`.
+#[inline]
+pub const fn posix_memalign_align_ok(align: usize) -> bool {
+    align >= crate::PTR_SIZE && align.is_power_of_two()
+}
+
+/// Checked `count * size` for `calloc` / `reallocarray` / `reallocarr`.
+#[inline]
+pub const fn reallocarray_size(count: usize, size: usize) -> Option<usize> {
+    count.checked_mul(size)
+}
+
+/// Compute `pvalloc(size)` rounded up to `os_page` (minimum 1 `os_page`).
+#[inline]
+pub const fn pvalloc_size(size: usize, os_page: usize) -> Option<usize> {
+    let min = if size == 0 { os_page } else { size };
+    let mask = os_page.saturating_sub(1);
+    let Some(rounded) = min.checked_add(mask) else {
+        return None;
+    };
+    Some(rounded & !mask)
+}
+
+/// Compute `(lead_trim, trail_trim)` for an ASLR-jittered aligned `mmap`
+/// slot inside `[addr, addr + total)`.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[inline]
+pub const fn aslr_aligned_slice(
+    addr: usize,
+    total: usize,
+    size: usize,
+    align: usize,
+    rand: usize,
+) -> (usize, usize) {
+    let aligned_base = (addr + (align - 1)) & !(align - 1);
+    let room = addr
+        .saturating_add(total)
+        .saturating_sub(aligned_base)
+        .saturating_sub(size);
+    let extra_slots = room / align;
+    let chosen = if extra_slots > 0 {
+        aligned_base + (rand % (extra_slots + 1)) * align
+    } else {
+        aligned_base
+    };
+    let lead = chosen - addr;
+    let trail = total - lead - size;
+    (lead, trail)
+}
+
+/// Compute `(skip_bytes, usable_bytes)` for adopting a caller-owned buffer
+/// `[addr, addr + size)` into a slice-aligned arena.
+#[inline]
+pub const fn manage_aligned_span(
+    addr: usize,
+    size: usize,
+    slice_size: usize,
+) -> Option<(usize, usize)> {
+    if size < slice_size {
+        return None;
+    }
+    let mask = slice_size - 1;
+    let Some(sum) = addr.checked_add(mask) else {
+        return None;
+    };
+    let aligned = sum & !mask;
+    let skip = aligned - addr;
+    let Some(min_size) = skip.checked_add(slice_size) else {
+        return None;
+    };
+    if size < min_size {
+        return None;
+    }
+    let usable = (size - skip) & !mask;
+    if usable < slice_size {
+        return None;
+    }
+    Some((skip, usable))
+}
+
+/// True if `[addr, addr + size)` lies within `[0, limit]`.
+#[cfg_attr(not(unix), allow(dead_code))]
+#[inline]
+pub const fn va_in_limit(addr: usize, size: usize, limit: usize) -> bool {
+    let last = addr.saturating_add(size.saturating_sub(1));
+    addr <= limit && last <= limit
 }

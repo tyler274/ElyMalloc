@@ -25,16 +25,16 @@ pub(super) fn set_va_bits(bits: usize) {
     }
 }
 
-pub(super) unsafe fn clip_va(p: *mut u8, size: usize, committed: bool) -> *mut u8 {
+pub(super) fn clip_va(p: *mut u8, size: usize, committed: bool) -> *mut u8 {
     if p.is_null() {
         return p;
     }
     let limit = VA_LIMIT.load(Ordering::Acquire);
-    let addr = p.addr();
-    let last = addr.saturating_add(size.saturating_sub(1));
-    if addr > limit || last > limit {
+    if !crate::layout::va_in_limit(p.addr(), size, limit) {
         crate::stats::mmap_unmap(size, committed);
-        libc::munmap(p.cast(), size);
+        unsafe {
+            libc::munmap(p.cast(), size);
+        }
         return ptr::null_mut();
     }
     p
@@ -145,7 +145,7 @@ pub(super) unsafe fn mmap_aligned_prot(
     mmap_aligned_fresh(size, align, prot, extra_flags)
 }
 
-pub(super) unsafe fn mmap_aligned_fresh(
+pub(super) fn mmap_aligned_fresh(
     size: usize,
     align: usize,
     prot: i32,
@@ -157,27 +157,24 @@ pub(super) unsafe fn mmap_aligned_fresh(
         return ptr::null_mut();
     }
     let committed = (prot & (PROT_READ | PROT_WRITE)) != 0;
-    let raw = mmap_anon_prot(total, prot, extra_flags);
+    let raw = unsafe { mmap_anon_prot(total, prot, extra_flags) };
     if raw.is_null() {
         return ptr::null_mut();
     }
-    let addr = raw.addr();
-    let mut aligned = align_up(addr, align);
-    let room = (addr + total).saturating_sub(aligned).saturating_sub(size);
-    let extra_slots = room / align;
-    if extra_slots > 0 {
-        aligned += ((random_u64() as usize) % (extra_slots + 1)) * align;
-    }
-    let lead = aligned - addr;
-    let trail = total - lead - size;
+    let (lead, trail) =
+        crate::layout::aslr_aligned_slice(raw.addr(), total, size, align, random_u64() as usize);
     if lead >= os {
         crate::stats::mmap_unmap(lead, committed);
-        libc::munmap(raw.cast(), lead);
+        unsafe {
+            libc::munmap(raw.cast(), lead);
+        }
     }
-    let aligned_ptr = raw.add(lead);
+    let aligned_ptr = unsafe { raw.add(lead) };
     if trail >= os {
         crate::stats::mmap_unmap(trail, committed);
-        libc::munmap(aligned_ptr.add(size).cast(), trail);
+        unsafe {
+            libc::munmap(aligned_ptr.add(size).cast(), trail);
+        }
     }
     aligned_ptr
 }
@@ -276,6 +273,27 @@ struct Seg {
     size: usize,
     bump: AtomicUsize,
     next: *mut Seg,
+}
+
+impl Seg {
+    #[inline]
+    fn try_bump_offset(&self, size: usize, align: usize) -> Option<usize> {
+        loop {
+            let pos = self.bump.load(Ordering::Relaxed);
+            let aligned = align_up(pos, align.max(SLICE_SIZE));
+            let new_pos = aligned.checked_add(size)?;
+            if new_pos > self.size {
+                return None;
+            }
+            if self
+                .bump
+                .compare_exchange_weak(pos, new_pos, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Some(aligned);
+            }
+        }
+    }
 }
 
 struct MetaBump {
@@ -426,22 +444,12 @@ unsafe fn segment_try_alloc(size: usize, align: usize) -> Option<*mut u8> {
         }
     }
     loop {
-        let pos = (*s).bump.load(Ordering::Relaxed);
-        let aligned = align_up(pos, align.max(SLICE_SIZE));
-        let new_pos = aligned.checked_add(size)?;
-        if new_pos > (*s).size {
-            s = new_segment();
-            if s.is_null() {
-                return None;
-            }
-            continue;
-        }
-        if (*s)
-            .bump
-            .compare_exchange_weak(pos, new_pos, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
+        if let Some(aligned) = (*s).try_bump_offset(size, align) {
             return Some((*s).base.add(aligned));
+        }
+        s = new_segment();
+        if s.is_null() {
+            return None;
         }
     }
 }

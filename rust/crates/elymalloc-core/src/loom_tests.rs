@@ -622,3 +622,35 @@ fn loom_partition_registry_concurrent_try_alloc_deterministic_and_restart() {
         assert_eq!(snap.global.live_bytes, 0);
     });
 }
+
+#[test]
+fn loom_partition_registry_generation_gated_slot_reuse() {
+    loom::model(|| {
+        let reg = Arc::new(PartitionRegistry::<1>::new(128));
+        let p0_gen1 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        assert!(reg.try_charge(p0_gen1, 64));
+        assert!(reg.unregister(p0_gen1).is_some());
+
+        let p0_gen2 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        assert_ne!(p0_gen1.generation(), p0_gen2.generation());
+
+        let r1 = Arc::clone(&reg);
+        let t1 = thread::spawn(move || {
+            assert!(!r1.try_charge(p0_gen1, 64));
+            r1.release(p0_gen1, 64);
+            assert!(r1.restart_partition(p0_gen1, false).is_none());
+            assert!(r1.unregister(p0_gen1).is_none());
+        });
+
+        let r2 = Arc::clone(&reg);
+        let t2 = thread::spawn(move || {
+            assert!(r2.try_charge(p0_gen2, 64));
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        assert_eq!(reg.partition_stats(p0_gen2).unwrap().stats.live_bytes, 64);
+        assert_eq!(reg.global_stats().live_bytes, 64);
+    });
+}

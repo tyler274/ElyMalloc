@@ -261,7 +261,14 @@ impl ArenaQuota {
     /// allocation, while recording a rejection when requested.
     #[inline]
     pub fn rollback_charge(&self, bytes: usize, count_rejection: bool) {
-        self.release(bytes);
+        let _ = self.rollback_charge_checked(bytes, count_rejection);
+    }
+
+    /// Roll back a previously charged allocation and return the exact number of
+    /// bytes actually subtracted from `live_bytes` (`cur - next`).
+    #[inline]
+    pub fn rollback_charge_checked(&self, bytes: usize, count_rejection: bool) -> usize {
+        let released = self.release_checked(bytes);
         let mut cur = self.alloc_count.load(Ordering::Relaxed);
         loop {
             let next = cur.saturating_sub(1);
@@ -284,6 +291,7 @@ impl ArenaQuota {
         if count_rejection {
             self.quota_rejections.fetch_add(1, Ordering::Relaxed);
         }
+        released
     }
 
     /// Increment `quota_rejections` (e.g. `no_grow` page growth rejection).
@@ -440,58 +448,7 @@ pub unsafe fn reserve_with_config(
     exclusive: bool,
     config: ArenaConfig,
 ) -> *mut Arena {
-    crate::init();
-    if size == 0 {
-        return ptr::null_mut();
-    }
-    let size = align_up(size.max(SLICE_SIZE), SLICE_SIZE);
-    let allow_large = allow_large && commit;
-    let large_fit = size % os::LARGE_OS_PAGE_SIZE == 0;
-    if allow_large
-        && large_fit
-        && crate::options::is_enabled(crate::options::OPTION_ALLOW_LARGE_OS_PAGES)
-    {
-        let p = os::mmap_large(size, false, false);
-        if !p.is_null() {
-            let map_guard = crate::allocator::DropGuard::new(p, |ptr| os::munmap(ptr, size));
-            let a = register_with_config(p, size, true, exclusive, true, -1, true, config);
-            if a.is_null() {
-                os::enomem();
-                return ptr::null_mut();
-            }
-            let _ = crate::allocator::DropGuard::dismiss(map_guard);
-            return a;
-        }
-    }
-    let extra = if commit { 0 } else { os::MAP_NORESERVE };
-    let prot = if commit {
-        os::PROT_READ | os::PROT_WRITE
-    } else {
-        os::PROT_NONE
-    };
-    let Some(map) = os::Mapping::aligned_prot(size, SLICE_SIZE, prot, extra) else {
-        os::enomem();
-        return ptr::null_mut();
-    };
-    if allow_large && large_fit && crate::options::is_enabled(crate::options::OPTION_ALLOW_THP) {
-        let _ = os::advise_hugepage(map.as_ptr(), size);
-    }
-    let a = register_with_config(
-        map.as_ptr(),
-        size,
-        commit,
-        exclusive,
-        true,
-        -1,
-        false,
-        config,
-    );
-    if a.is_null() {
-        os::enomem();
-        return ptr::null_mut();
-    }
-    let _ = map.leak();
-    a
+    Arena::reserve_with_config_safe(size, commit, allow_large, exclusive, config)
 }
 
 /// `mi_reserve_huge_os_pages_at_ex`: `pages` huge (1 GiB) OS pages bound to
@@ -507,31 +464,7 @@ pub unsafe fn reserve_huge_os_pages_at(
     _timeout_ms: usize,
     exclusive: bool,
 ) -> Result<*mut Arena, i32> {
-    crate::init();
-    if pages == 0 {
-        return Ok(ptr::null_mut());
-    }
-    let mut node = if numa_node < -1 { -1 } else { numa_node };
-    if node >= 0 {
-        node = (node as usize % os::numa_node_count().max(1)) as i32;
-    }
-    let Some(size) = pages.checked_mul(os::HUGE_OS_PAGE_SIZE) else {
-        return Err(os::ENOMEM);
-    };
-    let p = os::mmap_large(size, true, true);
-    if p.is_null() {
-        return Err(os::ENOMEM);
-    }
-    let map_guard = crate::allocator::DropGuard::new(p, |ptr| os::munmap(ptr, size));
-    if node >= 0 {
-        let _ = os::bind_numa_preferred(p, size, node);
-    }
-    let a = register(p, size, true, exclusive, true, node, true);
-    if a.is_null() {
-        return Err(os::ENOMEM);
-    }
-    let _ = crate::allocator::DropGuard::dismiss(map_guard);
-    Ok(a)
+    Arena::reserve_huge_os_pages_at_safe(pages, numa_node, exclusive)
 }
 
 /// `mi_reserve_huge_os_pages_interleave`: spread `pages` over `numa_nodes`
@@ -632,36 +565,190 @@ unsafe fn register_with_config(
     a
 }
 
+impl Arena {
+    /// Safe `&self` core for `reserve_with_config`.
+    fn reserve_with_config_safe(
+        size: usize,
+        commit: bool,
+        allow_large: bool,
+        exclusive: bool,
+        config: ArenaConfig,
+    ) -> *mut Arena {
+        crate::init();
+        if size == 0 {
+            return ptr::null_mut();
+        }
+        let size = align_up(size.max(SLICE_SIZE), SLICE_SIZE);
+        let allow_large = allow_large && commit;
+        let large_fit = size % os::LARGE_OS_PAGE_SIZE == 0;
+        if allow_large
+            && large_fit
+            && crate::options::is_enabled(crate::options::OPTION_ALLOW_LARGE_OS_PAGES)
+        {
+            // SAFETY: `size` is non-zero and `SLICE_SIZE`-aligned.
+            let p = unsafe { os::mmap_large(size, false, false) };
+            if !p.is_null() {
+                let map_guard =
+                    crate::allocator::DropGuard::new(p, |ptr| unsafe { os::munmap(ptr, size) });
+                // SAFETY: `p` is a freshly committed large mapping of `size` bytes.
+                let a = unsafe {
+                    register_with_config(p, size, true, exclusive, true, -1, true, config)
+                };
+                if a.is_null() {
+                    os::enomem();
+                    return ptr::null_mut();
+                }
+                let _ = crate::allocator::DropGuard::dismiss(map_guard);
+                return a;
+            }
+        }
+        let extra = if commit { 0 } else { os::MAP_NORESERVE };
+        let prot = if commit {
+            os::PROT_READ | os::PROT_WRITE
+        } else {
+            os::PROT_NONE
+        };
+        let Some(map) = os::Mapping::aligned_prot(size, SLICE_SIZE, prot, extra) else {
+            os::enomem();
+            return ptr::null_mut();
+        };
+        if allow_large && large_fit && crate::options::is_enabled(crate::options::OPTION_ALLOW_THP)
+        {
+            // SAFETY: `map` is valid for `size` bytes.
+            unsafe {
+                let _ = os::advise_hugepage(map.as_ptr(), size);
+            }
+        }
+        // SAFETY: `map` is valid for `size` bytes and leaked on success.
+        let a = unsafe {
+            register_with_config(
+                map.as_ptr(),
+                size,
+                commit,
+                exclusive,
+                true,
+                -1,
+                false,
+                config,
+            )
+        };
+        if a.is_null() {
+            os::enomem();
+            return ptr::null_mut();
+        }
+        let _ = map.leak();
+        a
+    }
+
+    /// Safe core for `reserve_huge_os_pages_at`.
+    fn reserve_huge_os_pages_at_safe(
+        pages: usize,
+        numa_node: i32,
+        exclusive: bool,
+    ) -> Result<*mut Arena, i32> {
+        crate::init();
+        if pages == 0 {
+            return Ok(ptr::null_mut());
+        }
+        let mut node = if numa_node < -1 { -1 } else { numa_node };
+        if node >= 0 {
+            node = (node as usize % os::numa_node_count().max(1)) as i32;
+        }
+        let Some(size) = pages.checked_mul(os::HUGE_OS_PAGE_SIZE) else {
+            return Err(os::ENOMEM);
+        };
+        // SAFETY: `size` is a non-zero multiple of `HUGE_OS_PAGE_SIZE`.
+        let p = unsafe { os::mmap_large(size, true, true) };
+        if p.is_null() {
+            return Err(os::ENOMEM);
+        }
+        let map_guard = crate::allocator::DropGuard::new(p, |ptr| unsafe { os::munmap(ptr, size) });
+        if node >= 0 {
+            // SAFETY: `p` is valid for `size` bytes.
+            unsafe {
+                let _ = os::bind_numa_preferred(p, size, node);
+            }
+        }
+        // SAFETY: `p` is a freshly committed huge mapping of `size` bytes.
+        let a = unsafe { register(p, size, true, exclusive, true, node, true) };
+        if a.is_null() {
+            return Err(os::ENOMEM);
+        }
+        let _ = crate::allocator::DropGuard::dismiss(map_guard);
+        Ok(a)
+    }
+
+    /// Safe `&self` slice bump allocation returning `(aligned_offset, aligned_size)`.
+    #[inline]
+    pub fn try_bump_offset(
+        &self,
+        size: usize,
+        align: usize,
+        min_slice: usize,
+    ) -> Option<(usize, usize)> {
+        if self.magic != ARENA_MAGIC || size == 0 {
+            return None;
+        }
+        let align = align.max(1);
+        if !align.is_power_of_two() {
+            return None;
+        }
+        let size = align_up(size, min_slice);
+        loop {
+            let pos = self.bump.load(Ordering::Relaxed);
+            let (aligned, new_pos) = layout::arena_bump_next(pos, size, align, self.size)?;
+            if self
+                .bump
+                .compare_exchange_weak(pos, new_pos, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                return Some((aligned, size));
+            }
+        }
+    }
+
+    /// Bytes carved so far from this arena's slice bump cursor.
+    #[inline]
+    pub fn bump_offset_ref(&self) -> usize {
+        self.bump.load(Ordering::Acquire)
+    }
+
+    /// Telemetry snapshot for this arena.
+    #[inline]
+    pub fn stats_ref(&self) -> ArenaStats {
+        self.quota.stats()
+    }
+
+    /// Reset all quota/telemetry counters on this arena.
+    #[inline]
+    pub fn reset_arena_stats_ref(&self) -> ArenaStats {
+        self.quota.reset_arena_stats()
+    }
+
+    /// Reset this arena's slice bump cursor back to `0`.
+    #[inline]
+    pub fn reset_bump_ref(&self) {
+        self.bump.store(0, Ordering::Release);
+    }
+}
+
 /// Bump-allocate `size` bytes at `align` from `arena`. Both must be slice-aligned
 /// in practice so the page map can key off 64 KiB slices.
 pub unsafe fn alloc(arena: *mut Arena, size: usize, align: usize) -> *mut u8 {
-    if !is_valid(arena) || size == 0 {
+    if !is_valid(arena) {
         return ptr::null_mut();
     }
-    let align = align.max(1);
-    if !align.is_power_of_two() {
+    let a = &*arena;
+    let Some((aligned, size)) = a.try_bump_offset(size, align, SLICE_SIZE.max(os::page_size()))
+    else {
         return ptr::null_mut();
+    };
+    let p = a.base.add(aligned);
+    if !a.committed {
+        let _ = os::commit(p, size);
+        crate::stats::commit_add(size);
     }
-    let size = align_up(size, SLICE_SIZE.max(os::page_size()));
-    loop {
-        let pos = (*arena).bump.load(Ordering::Relaxed);
-        let Some((aligned, new_pos)) = layout::arena_bump_next(pos, size, align, (*arena).size)
-        else {
-            return ptr::null_mut();
-        };
-        if (*arena)
-            .bump
-            .compare_exchange_weak(pos, new_pos, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-        {
-            let p = (*arena).base.add(aligned);
-            if !(*arena).committed {
-                let _ = os::commit(p, size);
-                crate::stats::commit_add(size);
-            }
-            return p;
-        }
-    }
+    p
 }
 
 /// True if `p` lies in `[base, base+size)`.
@@ -704,7 +791,7 @@ pub unsafe fn bump_offset(arena: *const Arena) -> usize {
     if !is_valid(arena) {
         return 0;
     }
-    (*arena).bump.load(Ordering::Acquire)
+    (*arena).bump_offset_ref()
 }
 
 /// Telemetry snapshot for `arena` (zeros if `arena` is invalid).
@@ -715,7 +802,7 @@ pub unsafe fn stats(arena: *const Arena) -> ArenaStats {
     if !is_valid(arena) {
         return ArenaStats::default();
     }
-    (*arena).quota.stats()
+    (*arena).stats_ref()
 }
 
 /// Reset all quota/telemetry counters on `arena`, returning the prior snapshot.
@@ -723,7 +810,7 @@ pub unsafe fn reset_arena_stats(arena: *mut Arena) -> ArenaStats {
     if !is_valid(arena) {
         return ArenaStats::default();
     }
-    (*arena).quota.reset_arena_stats()
+    (*arena).reset_arena_stats_ref()
 }
 
 /// Reset `arena`'s slice bump cursor back to `0` after all pages carved from it
@@ -733,7 +820,7 @@ pub unsafe fn reset_arena_stats(arena: *mut Arena) -> ArenaStats {
 /// No live `Page` or `page_map` entry may still reference memory in `arena`.
 pub unsafe fn reset_bump(arena: *mut Arena) {
     if is_valid(arena) {
-        (*arena).bump.store(0, Ordering::Release);
+        (*arena).reset_bump_ref();
     }
 }
 
@@ -773,25 +860,12 @@ pub unsafe fn manage_with_config(
     config: ArenaConfig,
 ) -> *mut Arena {
     crate::init();
-    if start.is_null() || size < SLICE_SIZE {
+    if start.is_null() {
         return ptr::null_mut();
     }
-    let addr = start.addr();
-    let aligned = align_up(addr, SLICE_SIZE);
-    if aligned < addr {
-        return ptr::null_mut();
-    }
-    let skip = aligned - addr;
-    let Some(min_size) = skip.checked_add(SLICE_SIZE) else {
+    let Some((skip, usable)) = layout::manage_aligned_span(start.addr(), size, SLICE_SIZE) else {
         return ptr::null_mut();
     };
-    if size < min_size {
-        return ptr::null_mut();
-    }
-    let usable = (size - skip) & !(SLICE_SIZE - 1);
-    if usable < SLICE_SIZE {
-        return ptr::null_mut();
-    }
     let a = meta_alloc();
     if a.is_null() {
         return ptr::null_mut();

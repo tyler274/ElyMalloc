@@ -289,17 +289,7 @@ pub(crate) unsafe fn fork_unlock_child() {
 }
 
 unsafe fn heap_set_profiler(h: *mut Heap, profiler: *mut Profiler) -> bool {
-    if h.is_null() || (*h).magic != heap::HEAP_MAGIC {
-        return false;
-    }
-    let previous = if profiler.is_null() {
-        (*h).profiler.load(Ordering::Acquire)
-    } else {
-        ptr::null_mut()
-    };
-    (*h).profiler
-        .compare_exchange(previous, profiler, Ordering::AcqRel, Ordering::Acquire)
-        .is_ok()
+    h.as_ref().is_some_and(|hr| hr.set_profiler_ref(profiler))
 }
 
 /// `mi_heap_profile`.
@@ -331,16 +321,7 @@ pub unsafe fn subproc_profile(id: SubprocId, profiler: *mut Profiler) -> bool {
         return false;
     }
     profiler_stop(profiler);
-    let previous = if profiler.is_null() {
-        (*s).profiler.load(Ordering::Acquire)
-    } else {
-        ptr::null_mut()
-    };
-    if (*s)
-        .profiler
-        .compare_exchange(previous, profiler, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
+    if !(*s).set_profiler_ref(profiler) {
         return false;
     }
     heap::visit_all_heaps(s, set_heap_profiler, profiler as *mut core::ffi::c_void);

@@ -360,7 +360,7 @@ pub unsafe fn posix_memalign(out: *mut *mut u8, align: usize, size: usize) -> i3
     if out.is_null() {
         return os::EINVAL;
     }
-    if align < PTR_SIZE || !align.is_power_of_two() {
+    if !crate::layout::posix_memalign_align_ok(align) {
         os::einval();
         return os::EINVAL;
     }
@@ -396,16 +396,16 @@ pub unsafe fn valloc(size: usize) -> *mut u8 {
 
 pub unsafe fn pvalloc(size: usize) -> *mut u8 {
     let ps = os::page_size();
-    let Some(rounded) = size.checked_add(ps - 1) else {
+    let Some(rounded) = crate::layout::pvalloc_size(size, ps) else {
         os::enomem();
         return ptr::null_mut();
     };
-    malloc_aligned(rounded & !(ps - 1), ps)
+    malloc_aligned(rounded, ps)
 }
 
 /// `reallocarray`: `ENOMEM` if `count * size` overflows.
 pub unsafe fn reallocarray(p: *mut u8, count: usize, size: usize) -> *mut u8 {
-    let Some(total) = count.checked_mul(size) else {
+    let Some(total) = crate::layout::reallocarray_size(count, size) else {
         os::enomem();
         return ptr::null_mut();
     };

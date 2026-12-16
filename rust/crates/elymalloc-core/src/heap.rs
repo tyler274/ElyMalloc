@@ -42,10 +42,7 @@ pub struct ThreadHeap {
     pub generic_count: AtomicU32,
     pub subproc: *mut crate::subproc::Subproc,
     pub stats: AllocStats,
-    pub guarded_sample_rate: usize,
-    pub guarded_sample_count: usize,
-    pub guarded_size_min: usize,
-    pub guarded_size_max: usize,
+    pub guarded: crate::secure::GuardedSampler,
     pub in_threadpool: bool,
     pub profile_sample_rate: usize,
     pub profile_countdown: usize,
@@ -588,25 +585,10 @@ pub unsafe fn unlink_huge(h: *mut ThreadHeap, page: *mut Page) {
 
 #[inline]
 unsafe fn should_guard(h: *mut ThreadHeap, size: usize) -> bool {
-    if h.is_null() {
+    let Some(th) = h.as_mut() else {
         return false;
-    }
-    let count = (*h).guarded_sample_count.wrapping_sub(1);
-    if count != 0 {
-        (*h).guarded_sample_count = count;
-        return false;
-    }
-    let rate = (*h).guarded_sample_rate;
-    if rate == 0 {
-        return false;
-    }
-    if size >= (*h).guarded_size_min && size <= (*h).guarded_size_max {
-        (*h).guarded_sample_count = rate;
-        true
-    } else {
-        (*h).guarded_sample_count = 1;
-        false
-    }
+    };
+    th.guarded.should_guard(size)
 }
 
 unsafe fn malloc_guarded(h: *mut ThreadHeap, size: usize, align: usize) -> *mut u8 {
@@ -665,27 +647,21 @@ unsafe fn malloc_guarded(h: *mut ThreadHeap, size: usize, align: usize) -> *mut 
 }
 
 pub unsafe fn theap_guarded_set_sample_rate(th: *mut ThreadHeap, sample_rate: usize, seed: usize) {
-    if th.is_null() {
+    let Some(t) = th.as_mut() else {
         return;
-    }
-    (*th).guarded_sample_rate = sample_rate;
-    (*th).guarded_sample_count = sample_rate;
-    if sample_rate > 1 {
-        let seed = if seed == 0 {
-            (*th).heartbeat.load(Ordering::Relaxed) as usize ^ (*th).tid as usize ^ (th as usize)
-        } else {
-            seed
-        };
-        (*th).guarded_sample_count = (seed % sample_rate) + 1;
-    }
+    };
+    let effective_seed = if seed == 0 {
+        t.heartbeat.load(Ordering::Relaxed) as usize ^ t.tid as usize ^ (th as usize)
+    } else {
+        seed
+    };
+    t.guarded.set_sample_rate(sample_rate, effective_seed);
 }
 
 pub unsafe fn theap_guarded_set_size_bound(th: *mut ThreadHeap, min: usize, max: usize) {
-    if th.is_null() {
-        return;
+    if let Some(t) = th.as_mut() {
+        t.guarded.set_size_bound(min, max);
     }
-    (*th).guarded_size_min = min;
-    (*th).guarded_size_max = if min > max { min } else { max };
 }
 
 /// Create the thread's default theap (called from TLS on first malloc).
@@ -694,12 +670,7 @@ pub unsafe fn create() -> *mut ThreadHeap {
     if h.is_null() {
         return ptr::null_mut();
     }
-    (*h).tid = os::gettid();
-    (*h).subproc = crate::subproc::current_ptr();
-    (*h).guarded_size_max = 1 << 30; // 1 GiB, matching C `mi_option_guarded_max`
-    if (*h).owner.is_null() {
-        (*h).owner = heap_main();
-    }
+    (*h).init_fields(os::gettid(), crate::subproc::current_ptr(), heap_main());
     h
 }
 
@@ -715,14 +686,10 @@ pub unsafe fn heap_new() -> *mut Heap {
         meta_free(inner);
         return ptr::null_mut();
     }
-    (*h).magic = HEAP_MAGIC;
-    (*h).is_main = false;
-    (*h).inner = inner;
-    (*h).arena = ptr::null_mut();
-    (*h).subproc = crate::subproc::current_ptr();
-    (*h).numa_node = -1;
+    let subproc = crate::subproc::current_ptr();
+    (*h).init_fields(false, inner, ptr::null_mut(), subproc);
     (*inner).owner = h;
-    (*inner).subproc = (*h).subproc;
+    (*inner).subproc = subproc;
     crate::profile::inherit_from_subproc(h);
     crate::stats::heap_add();
     register_heap(h);
@@ -739,12 +706,9 @@ pub unsafe fn heap_new_in_arena(arena: *mut Arena) -> *mut Heap {
     if h.is_null() {
         return ptr::null_mut();
     }
-    (*h).arena = arena;
-    (*(*h).inner).arena = arena;
-    if !(*arena).subproc.is_null() {
-        (*h).subproc = (*arena).subproc;
-        (*(*h).inner).subproc = (*arena).subproc;
-    }
+    let arena_subproc = (*arena).subproc;
+    (*h).bind_arena(arena, arena_subproc);
+    (*(*h).inner).bind_arena(arena, arena_subproc);
     h
 }
 
@@ -759,12 +723,12 @@ pub unsafe fn heap_main() -> *mut Heap {
     if h.is_null() {
         return ptr::null_mut();
     }
-    (*h).magic = HEAP_MAGIC;
-    (*h).is_main = true;
-    (*h).inner = ptr::null_mut();
-    (*h).arena = ptr::null_mut();
-    (*h).subproc = crate::subproc::main().ptr;
-    (*h).numa_node = -1;
+    (*h).init_fields(
+        true,
+        ptr::null_mut(),
+        ptr::null_mut(),
+        crate::subproc::main().ptr,
+    );
     match MAIN_HEAP.compare_exchange(ptr::null_mut(), h, Ordering::Release, Ordering::Acquire) {
         Ok(_) => {
             register_heap(h);
@@ -1058,14 +1022,7 @@ pub unsafe fn theap_malloc_aligned(th: *mut ThreadHeap, size: usize, align: usiz
 
 #[inline]
 unsafe fn heap_is_released_for_me(h: *const Heap) -> bool {
-    let me = os::thread_id();
-    let n = (*h).released_len.min((*h).released_tids.len());
-    for i in 0..n {
-        if (*h).released_tids[i] == me {
-            return true;
-        }
-    }
-    false
+    (*h).is_released_for_tid(os::thread_id())
 }
 
 /// `mi_thread_heap_release`: mark `h` released for the calling thread so future
@@ -1076,16 +1033,7 @@ pub unsafe fn thread_heap_release(h: *mut Heap) {
     }
     let me = os::thread_id();
     let _g = (*h).lock.lock();
-    if heap_is_released_for_me(h) {
-        return;
-    }
-    let len = (*h).released_len;
-    if len < (*h).released_tids.len() {
-        (*h).released_tids[len] = me;
-        (*h).released_len = len + 1;
-    } else {
-        (*h).released_tids[len % (*h).released_tids.len()] = me;
-    }
+    (*h).mark_released_tid(me);
 }
 
 /// `mi_heap_set_debug_fill_preserve`: skip the first `preserve` bytes on debug fills.
@@ -1526,12 +1474,8 @@ pub unsafe fn maybe_retire(h: *mut ThreadHeap, page: *mut Page) {
     if (*page).used != 0 {
         return;
     }
-    let bin = if (*page).capacity == 1 && (*page).block_size as usize > LARGE_MAX_OBJ_SIZE {
-        BIN_COUNT - 1
-    } else {
-        bin::bin_for_size((*page).block_size as usize)
-    };
-    if bin < BIN_COUNT && (*h).current[bin] == page {
+    let bin = ThreadHeap::page_bin_for_retire(&*page);
+    if (*h).is_current_page(bin, page) {
         // Keep one empty page as a cache.
         return;
     }
@@ -1664,17 +1608,68 @@ pub type BlockVisitFun = unsafe extern "C" fn(
     arg: *mut core::ffi::c_void,
 ) -> bool;
 
-unsafe fn area_from_page(page: *mut Page) -> HeapArea {
-    let bs = (*page).block_size;
-    let cap = (*page).capacity as usize;
+fn area_from_page_ref(page: &Page) -> HeapArea {
+    let bs = page.block_size;
+    let cap = page.capacity as usize;
     HeapArea {
-        blocks: (*page).area,
-        reserved: (*page).map_size,
+        blocks: page.area,
+        reserved: page.map_size,
         committed: cap.saturating_mul(bs),
-        used: (*page).used as usize,
+        used: page.used as usize,
         block_size: bs,
         full_block_size: bs,
-        reserved1: page as *mut core::ffi::c_void,
+        reserved1: page as *const Page as *mut core::ffi::c_void,
+    }
+}
+
+struct VisitBitmap {
+    stack: [u64; 64],
+    mapping: Option<os::Mapping>,
+    need_words: usize,
+}
+
+impl VisitBitmap {
+    fn new(cap: usize) -> Option<Self> {
+        let need_words = cap.div_ceil(64);
+        let mapping = if need_words <= 64 {
+            None
+        } else {
+            let mapped_bytes = need_words.saturating_mul(core::mem::size_of::<u64>());
+            Some(os::Mapping::anon(mapped_bytes)?)
+        };
+        Some(Self {
+            stack: [0u64; 64],
+            mapping,
+            need_words,
+        })
+    }
+
+    #[inline]
+    fn words_mut(&mut self) -> &mut [u64] {
+        if let Some(ref m) = self.mapping {
+            // SAFETY: `m` was anonymously mapped for `need_words * 8` bytes (8-byte aligned).
+            unsafe { core::slice::from_raw_parts_mut(m.as_ptr().cast::<u64>(), self.need_words) }
+        } else {
+            &mut self.stack[..self.need_words]
+        }
+    }
+
+    #[inline]
+    fn mark_free(&mut self, idx: usize) {
+        let w = idx / 64;
+        let b = idx % 64;
+        let words = self.words_mut();
+        if w < words.len() {
+            words[w] |= 1u64 << b;
+        }
+    }
+
+    #[inline]
+    fn is_free(&mut self, idx: usize) -> bool {
+        let w = idx / 64;
+        let b = idx % 64;
+        let words = self.words_mut();
+        w < words.len() && (words[w] & (1u64 << b)) != 0
     }
 }
 
@@ -1689,7 +1684,7 @@ unsafe fn visit_page_blocks(
         return true;
     }
     page::collect(page);
-    let area = area_from_page(page);
+    let area = area_from_page_ref(&*page);
     if !visit_blocks {
         return visitor(heap, &area, ptr::null_mut(), 0, arg);
     }
@@ -1703,21 +1698,9 @@ unsafe fn visit_page_blocks(
         return visitor(heap, &area, start as *mut core::ffi::c_void, bs, arg);
     }
 
-    const WORDS: usize = 64;
-    let mut stack = [0u64; WORDS];
-    let need_words = cap.div_ceil(64);
-    let bits: *mut u64;
-    let mut mapping: Option<os::Mapping> = None;
-    if need_words <= WORDS {
-        bits = stack.as_mut_ptr();
-    } else {
-        let mapped_bytes = need_words.saturating_mul(core::mem::size_of::<u64>());
-        mapping = os::Mapping::anon(mapped_bytes);
-        let Some(ref m) = mapping else {
-            return false;
-        };
-        bits = m.as_ptr() as *mut u64;
-    }
+    let Some(mut bm) = VisitBitmap::new(cap) else {
+        return false;
+    };
 
     let mut b = (*page).local_free;
     while !b.is_null() {
@@ -1725,7 +1708,7 @@ unsafe fn visit_page_blocks(
         if bs != 0 && off % bs == 0 {
             let idx = off / bs;
             if idx < cap {
-                *bits.add(idx / 64) |= 1u64 << (idx % 64);
+                bm.mark_free(idx);
             }
         }
         b = page::block_next(page, b);
@@ -1733,7 +1716,7 @@ unsafe fn visit_page_blocks(
 
     let mut ok = true;
     for i in 0..cap {
-        if (*bits.add(i / 64) & (1u64 << (i % 64))) != 0 {
+        if bm.is_free(i) {
             continue;
         }
         let p = start.add(i * bs);
@@ -1742,7 +1725,6 @@ unsafe fn visit_page_blocks(
             break;
         }
     }
-    drop(mapping);
     ok
 }
 
@@ -1877,18 +1859,179 @@ pub unsafe fn collect_heap(h: *mut ThreadHeap, force: bool) {
     }
 }
 
+impl Heap {
+    /// Safe `&self` check for valid heap magic.
+    #[inline]
+    pub fn is_ok_ref(&self) -> bool {
+        self.magic == HEAP_MAGIC
+    }
+
+    /// Safe `&self` NUMA node getter.
+    #[inline]
+    pub fn numa_node_ref(&self) -> i32 {
+        self.numa_node
+    }
+
+    /// Safe `&mut self` NUMA affinity setter.
+    #[inline]
+    pub fn set_numa_affinity_ref(&mut self, numa_node: i32) {
+        self.numa_node = if numa_node < 0 { -1 } else { numa_node };
+    }
+
+    /// Safe `&self` check for whether `tid` has released this heap.
+    #[inline]
+    pub fn is_released_for_tid(&self, tid: u32) -> bool {
+        let count = self.released_len.min(self.released_tids.len());
+        self.released_tids[..count].contains(&tid)
+    }
+
+    /// Safe `&mut self` record that `tid` has released this heap.
+    #[inline]
+    pub fn mark_released_tid(&mut self, tid: u32) {
+        if self.is_released_for_tid(tid) {
+            return;
+        }
+        let len = self.released_len;
+        if len < self.released_tids.len() {
+            self.released_tids[len] = tid;
+            self.released_len = len + 1;
+        } else {
+            self.released_tids[len % self.released_tids.len()] = tid;
+        }
+    }
+
+    /// Safe `&self` stats snapshot for non-main heaps.
+    #[inline]
+    pub fn stats_get_ref(&self, out: &mut crate::stats::Stats) {
+        if self.is_main {
+            crate::stats::fill_ref(out);
+            return;
+        }
+        crate::stats::clear_ref(out);
+        self.stats.copy_into_ref(out);
+    }
+
+    /// Safe `&self` stats addition for non-main heaps.
+    #[inline]
+    pub fn stats_add_into_ref(&self, out: &mut crate::stats::Stats) {
+        if !self.is_main {
+            self.stats.add_into_ref(out);
+        }
+    }
+
+    /// Safe `&mut self` field initialization for `heap_new` / `heap_main`.
+    #[inline]
+    pub fn init_fields(
+        &mut self,
+        is_main: bool,
+        inner: *mut ThreadHeap,
+        arena: *mut Arena,
+        subproc: *mut crate::subproc::Subproc,
+    ) {
+        self.magic = HEAP_MAGIC;
+        self.is_main = is_main;
+        self.inner = inner;
+        self.arena = arena;
+        self.subproc = subproc;
+        self.numa_node = -1;
+    }
+
+    /// Safe `&self` CAS update of the attached profiler.
+    #[inline]
+    pub fn set_profiler_ref(&self, profiler: *mut crate::profile::Profiler) -> bool {
+        if self.magic != HEAP_MAGIC {
+            return false;
+        }
+        let previous = if profiler.is_null() {
+            self.profiler.load(Ordering::Acquire)
+        } else {
+            ptr::null_mut()
+        };
+        self.profiler
+            .compare_exchange(previous, profiler, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Safe `&mut self` arena binding for `heap_new_in_arena`.
+    #[inline]
+    pub fn bind_arena(&mut self, arena: *mut Arena, arena_subproc: *mut crate::subproc::Subproc) {
+        self.arena = arena;
+        if !arena_subproc.is_null() {
+            self.subproc = arena_subproc;
+        }
+    }
+}
+
+impl ThreadHeap {
+    /// Safe `&self` stats snapshot.
+    #[inline]
+    pub fn stats_get_ref(&self, out: &mut crate::stats::Stats) {
+        crate::stats::clear_ref(out);
+        self.stats.copy_into_ref(out);
+    }
+
+    /// Safe `&mut self` threadpool hint.
+    #[inline]
+    pub fn set_in_threadpool_ref(&mut self, in_tp: bool) {
+        self.in_threadpool = in_tp;
+    }
+
+    /// Safe `&mut self` initial identity/config setup.
+    #[inline]
+    pub fn init_fields(
+        &mut self,
+        tid: u32,
+        subproc: *mut crate::subproc::Subproc,
+        owner: *mut Heap,
+    ) {
+        self.tid = tid;
+        self.subproc = subproc;
+        self.guarded.max_size = 1 << 30; // 1 GiB, matching C `mi_option_guarded_max`
+        if self.owner.is_null() {
+            self.owner = owner;
+        }
+    }
+
+    /// Safe `&self` check for whether `page` is cached as `current[bin]`.
+    #[inline]
+    pub fn is_current_page(&self, bin: usize, page: *const Page) -> bool {
+        bin < BIN_COUNT && self.current[bin] as *const Page == page
+    }
+
+    /// Safe `&self` heartbeat increment.
+    #[inline]
+    pub fn next_heartbeat(&self) -> u64 {
+        self.heartbeat.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Safe bin index for `page` during retirement.
+    #[inline]
+    pub fn page_bin_for_retire(page: &Page) -> usize {
+        if page.capacity == 1 && page.block_size > LARGE_MAX_OBJ_SIZE {
+            BIN_COUNT - 1
+        } else {
+            bin::bin_for_size(page.block_size)
+        }
+    }
+
+    /// Safe `&mut self` arena binding for `heap_new_in_arena`.
+    #[inline]
+    pub fn bind_arena(&mut self, arena: *mut Arena, arena_subproc: *mut crate::subproc::Subproc) {
+        self.arena = arena;
+        if !arena_subproc.is_null() {
+            self.subproc = arena_subproc;
+        }
+    }
+}
+
 pub unsafe fn heap_stats_get(h: *mut Heap, out: *mut crate::stats::Stats) -> bool {
     if out.is_null() || !heap_is_ok(h) {
         return false;
     }
-    if (*h).is_main {
-        crate::stats::fill(out);
-        return true;
-    }
-    crate::stats::clear(out);
-    (*h).stats.copy_into(out);
-    if !(*h).inner.is_null() {
-        (*(*h).inner).stats.add_into(out);
+    let out_ref = &mut *out;
+    (*h).stats_get_ref(out_ref);
+    if !(*h).is_main && !(*h).inner.is_null() {
+        (*(*h).inner).stats.add_into_ref(out_ref);
     }
     true
 }
@@ -1897,8 +2040,7 @@ pub unsafe fn theap_stats_get(th: *mut ThreadHeap, out: *mut crate::stats::Stats
     if out.is_null() || th.is_null() {
         return false;
     }
-    crate::stats::clear(out);
-    (*th).stats.copy_into(out);
+    (*th).stats_get_ref(&mut *out);
     true
 }
 
@@ -1906,12 +2048,10 @@ pub unsafe fn heap_stats_add_into(h: *mut Heap, out: *mut crate::stats::Stats) {
     if h.is_null() || out.is_null() || !heap_is_ok(h) {
         return;
     }
-    if (*h).is_main {
-        return;
-    }
-    (*h).stats.add_into(out);
-    if !(*h).inner.is_null() {
-        (*(*h).inner).stats.add_into(out);
+    let out_ref = &mut *out;
+    (*h).stats_add_into_ref(out_ref);
+    if !(*h).is_main && !(*h).inner.is_null() {
+        (*(*h).inner).stats.add_into_ref(out_ref);
     }
 }
 
@@ -1937,22 +2077,21 @@ pub unsafe fn heap_set_numa_affinity(h: *mut Heap, numa_node: i32) {
     if !heap_is_ok(h) {
         return;
     }
-    (*h).numa_node = if numa_node < 0 { -1 } else { numa_node };
+    (*h).set_numa_affinity_ref(numa_node);
 }
 
 pub unsafe fn heap_numa_node(h: *const Heap) -> i32 {
     if !heap_is_ok(h) {
         return -1;
     }
-    (*h).numa_node
+    (*h).numa_node_ref()
 }
 
 /// Hint that this theap is used from a thread pool (C `mi_thread_set_in_threadpool`).
 pub unsafe fn theap_set_in_threadpool(th: *mut ThreadHeap) {
-    if th.is_null() {
-        return;
+    if let Some(t) = th.as_mut() {
+        t.set_in_threadpool_ref(true);
     }
-    (*th).in_threadpool = true;
 }
 
 /// C `mi_unsafe_heap_page_is_under_utilized`: skip the current-queue head
@@ -1966,10 +2105,7 @@ pub unsafe fn page_is_under_utilized(heap: *mut Heap, p: *const u8, perc_thresho
     if page.is_null() || (*page).magic != page::PAGE_MAGIC {
         return false;
     }
-    if (*page).used == (*page).capacity {
-        return false;
-    }
-    if (*page).prev.is_null() {
+    if !(*page).is_under_utilized_ref(perc_threshold) {
         return false;
     }
     let th = (*page).heap.load(Ordering::Acquire);
@@ -1984,17 +2120,7 @@ pub unsafe fn page_is_under_utilized(heap: *mut Heap, p: *const u8, perc_thresho
     if page_heap.is_null() {
         return false;
     }
-    if !heap.is_null() && heap != page_heap {
-        return false;
-    }
-    let cap = (*page).capacity as usize;
-    if cap == 0 {
-        return false;
-    }
-    if perc_threshold >= 100 {
-        return true;
-    }
-    perc_threshold >= (100 * (*page).used as usize) / cap
+    heap.is_null() || heap == page_heap
 }
 
 /// Force-collect every heap (inspired `mi_collect_reduce`).

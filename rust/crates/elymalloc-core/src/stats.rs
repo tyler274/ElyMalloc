@@ -78,11 +78,23 @@ pub struct StatCount {
     pub current: i64,
 }
 
+impl StatCount {
+    pub const ZERO: Self = Self {
+        total: 0,
+        peak: 0,
+        current: 0,
+    };
+}
+
 /// Layout-compatible with C `mi_stat_counter_t`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct StatCounter {
     pub total: i64,
+}
+
+impl StatCounter {
+    pub const ZERO: Self = Self { total: 0 };
 }
 
 pub const STAT_VERSION: usize = 6;
@@ -147,53 +159,55 @@ pub struct Stats {
     pub chunk_bins: [StatCount; CBIN_COUNT],
 }
 
-/// Fill `out` from process-wide atomics (`mi_stats_get`).
-pub unsafe fn fill(out: *mut Stats) {
-    if out.is_null() {
-        return;
-    }
-    ptr_zero(out);
-    (*out).size = core::mem::size_of::<Stats>();
-    (*out).version = STAT_VERSION;
-    (*out).pages.current = PAGES_CURRENT.load(Ordering::Relaxed);
-    (*out).pages.total = PAGES_TOTAL.load(Ordering::Relaxed);
-    (*out).pages.peak = PAGES_PEAK.load(Ordering::Relaxed);
-    (*out).threads.current = THREADS_CURRENT.load(Ordering::Relaxed);
-    (*out).threads.total = THREADS_TOTAL.load(Ordering::Relaxed);
-    (*out).threads.peak = THREADS_PEAK.load(Ordering::Relaxed);
-    (*out).heaps.current = HEAPS_CURRENT.load(Ordering::Relaxed);
+/// Fill `out` from process-wide atomics (safe reference variant).
+pub fn fill_ref(out: &mut Stats) {
+    clear_ref(out);
+    out.pages.current = PAGES_CURRENT.load(Ordering::Relaxed);
+    out.pages.total = PAGES_TOTAL.load(Ordering::Relaxed);
+    out.pages.peak = PAGES_PEAK.load(Ordering::Relaxed);
+    out.threads.current = THREADS_CURRENT.load(Ordering::Relaxed);
+    out.threads.total = THREADS_TOTAL.load(Ordering::Relaxed);
+    out.threads.peak = THREADS_PEAK.load(Ordering::Relaxed);
+    out.heaps.current = HEAPS_CURRENT.load(Ordering::Relaxed);
     let m_cur = MALLOC_CURRENT.load(Ordering::Relaxed);
     let m_tot = MALLOC_TOTAL.load(Ordering::Relaxed);
     let m_pk = MALLOC_PEAK.load(Ordering::Relaxed);
     let m_cnt = MALLOC_COUNT.load(Ordering::Relaxed);
-    (*out).allocated.current = m_cur;
-    (*out).allocated.total = m_tot;
-    (*out).allocated.peak = m_pk;
-    (*out).malloc_count.total = m_cnt;
-    (*out).free_count.total = FREE_COUNT.load(Ordering::Relaxed);
-    (*out).freed.total = FREED_BYTES.load(Ordering::Relaxed);
-    (*out).malloc_requested.total = m_tot;
-    (*out).malloc_normal.current = m_cur;
-    (*out).malloc_normal.total = m_tot;
-    (*out).malloc_normal.peak = m_pk;
-    (*out).malloc_normal_count.total = m_cnt;
-    (*out).reserved.current = RESERVED_CURRENT.load(Ordering::Relaxed);
-    (*out).reserved.total = RESERVED_TOTAL.load(Ordering::Relaxed);
-    (*out).reserved.peak = RESERVED_PEAK.load(Ordering::Relaxed);
-    (*out).committed.current = COMMITTED_CURRENT.load(Ordering::Relaxed);
-    (*out).committed.total = COMMITTED_TOTAL.load(Ordering::Relaxed);
-    (*out).committed.peak = COMMITTED_PEAK.load(Ordering::Relaxed);
-    (*out).mmap_calls.total = MMAP_CALLS.load(Ordering::Relaxed);
-    (*out).purged.total = PURGED.load(Ordering::Relaxed);
-    (*out).purge_calls.total = PURGE_CALLS.load(Ordering::Relaxed);
-    (*out).reset.total = RESET.load(Ordering::Relaxed);
-    (*out).reset_calls.total = RESET_CALLS.load(Ordering::Relaxed);
-    (*out).arena_count.total = ARENA_COUNT.load(Ordering::Relaxed);
-    (*out).arena_purges.total = ARENA_PURGES.load(Ordering::Relaxed);
-    (*out).malloc_guarded_count.total = GUARDED_COUNT.load(Ordering::Relaxed);
-    (*out).pages_os_allocated.current = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
-    (*out).pages_os_allocated.total = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
-    (*out).profile_samples.total = PROFILE_SAMPLES.load(Ordering::Relaxed);
+    out.allocated.current = m_cur;
+    out.allocated.total = m_tot;
+    out.allocated.peak = m_pk;
+    out.malloc_count.total = m_cnt;
+    out.free_count.total = FREE_COUNT.load(Ordering::Relaxed);
+    out.freed.total = FREED_BYTES.load(Ordering::Relaxed);
+    out.malloc_requested.total = m_tot;
+    out.malloc_normal.current = m_cur;
+    out.malloc_normal.total = m_tot;
+    out.malloc_normal.peak = m_pk;
+    out.malloc_normal_count.total = m_cnt;
+    out.reserved.current = RESERVED_CURRENT.load(Ordering::Relaxed);
+    out.reserved.total = RESERVED_TOTAL.load(Ordering::Relaxed);
+    out.reserved.peak = RESERVED_PEAK.load(Ordering::Relaxed);
+    out.committed.current = COMMITTED_CURRENT.load(Ordering::Relaxed);
+    out.committed.total = COMMITTED_TOTAL.load(Ordering::Relaxed);
+    out.committed.peak = COMMITTED_PEAK.load(Ordering::Relaxed);
+    out.mmap_calls.total = MMAP_CALLS.load(Ordering::Relaxed);
+    out.purged.total = PURGED.load(Ordering::Relaxed);
+    out.purge_calls.total = PURGE_CALLS.load(Ordering::Relaxed);
+    out.reset.total = RESET.load(Ordering::Relaxed);
+    out.reset_calls.total = RESET_CALLS.load(Ordering::Relaxed);
+    out.arena_count.total = ARENA_COUNT.load(Ordering::Relaxed);
+    out.arena_purges.total = ARENA_PURGES.load(Ordering::Relaxed);
+    out.malloc_guarded_count.total = GUARDED_COUNT.load(Ordering::Relaxed);
+    out.pages_os_allocated.current = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
+    out.pages_os_allocated.total = PAGES_OS_ALLOCATED.load(Ordering::Relaxed);
+    out.profile_samples.total = PROFILE_SAMPLES.load(Ordering::Relaxed);
+}
+
+/// Fill `out` from process-wide atomics (`mi_stats_get`).
+pub unsafe fn fill(out: *mut Stats) {
+    if let Some(r) = out.as_mut() {
+        fill_ref(r);
+    }
 }
 
 /// `mi_option_collect_merges_stats`: theap collection folds theap counters
@@ -203,16 +217,69 @@ pub fn collect_merges_stats() -> bool {
     crate::options::is_enabled(crate::options::OPTION_COLLECT_MERGES_STATS)
 }
 
-pub unsafe fn clear(out: *mut Stats) {
-    ptr_zero(out);
-    if !out.is_null() {
-        (*out).size = core::mem::size_of::<Stats>();
-        (*out).version = STAT_VERSION;
-    }
+/// Zero `out` and stamp `size` + `version` (safe reference variant).
+pub fn clear_ref(out: &mut Stats) {
+    *out = Stats {
+        size: core::mem::size_of::<Stats>(),
+        version: STAT_VERSION,
+        pages: StatCount::ZERO,
+        reserved: StatCount::ZERO,
+        committed: StatCount::ZERO,
+        reset: StatCounter::ZERO,
+        purged: StatCounter::ZERO,
+        page_committed: StatCount::ZERO,
+        pages_abandoned: StatCount::ZERO,
+        threads: StatCount::ZERO,
+        allocated: StatCount::ZERO,
+        malloc_count: StatCounter::ZERO,
+        free_count: StatCounter::ZERO,
+        freed: StatCounter::ZERO,
+        malloc_requested: StatCounter::ZERO,
+        mmap_calls: StatCounter::ZERO,
+        commit_calls: StatCounter::ZERO,
+        reset_calls: StatCounter::ZERO,
+        purge_calls: StatCounter::ZERO,
+        arena_count: StatCounter::ZERO,
+        malloc_guarded_count: StatCounter::ZERO,
+        arena_rollback_count: StatCounter::ZERO,
+        arena_purges: StatCounter::ZERO,
+        pages_extended: StatCounter::ZERO,
+        pages_retire: StatCounter::ZERO,
+        page_searches: StatCounter::ZERO,
+        page_searches_count: StatCounter::ZERO,
+        segments: StatCount::ZERO,
+        segments_abandoned: StatCount::ZERO,
+        segments_cache: StatCount::ZERO,
+        segments_reserved: StatCount::ZERO,
+        heaps: StatCount::ZERO,
+        theaps: StatCount::ZERO,
+        pages_os_abandoned: StatCount::ZERO,
+        pages_os_allocated: StatCount::ZERO,
+        pages_reclaim_on_alloc: StatCounter::ZERO,
+        pages_reclaim_on_free: StatCounter::ZERO,
+        pages_reabandon_full: StatCounter::ZERO,
+        pages_unabandon_busy_wait: StatCounter::ZERO,
+        pages_unown_cas_retry: StatCounter::ZERO,
+        heaps_delete_wait: StatCounter::ZERO,
+        pages_stat_updates: StatCounter::ZERO,
+        pages_stat_update_count: StatCounter::ZERO,
+        profile_samples: StatCounter::ZERO,
+        malloc_normal: StatCount::ZERO,
+        malloc_huge: StatCount::ZERO,
+        malloc_normal_count: StatCounter::ZERO,
+        malloc_huge_count: StatCounter::ZERO,
+        stat_reserved: [StatCount::ZERO; 4],
+        stat_counter_reserved: [StatCounter::ZERO; 4],
+        malloc_bins: [StatCount::ZERO; BIN_HUGE + 1],
+        page_bins: [StatCount::ZERO; BIN_HUGE + 1],
+        chunk_bins: [StatCount::ZERO; CBIN_COUNT],
+    };
 }
 
-unsafe fn ptr_zero<T>(p: *mut T) {
-    core::ptr::write_bytes(p as *mut u8, 0, core::mem::size_of::<T>());
+pub unsafe fn clear(out: *mut Stats) {
+    if let Some(r) = out.as_mut() {
+        clear_ref(r);
+    }
 }
 
 /// Compact counters stored on each thread-heap / subprocess.
@@ -307,53 +374,59 @@ impl AllocStats {
         other.reset();
     }
 
-    pub unsafe fn copy_into(&self, out: *mut Stats) {
-        if out.is_null() {
-            return;
-        }
+    pub fn copy_into_ref(&self, out: &mut Stats) {
         let cur = self.malloc_current.load(Ordering::Relaxed);
         let tot = self.malloc_total.load(Ordering::Relaxed);
         let pk = self.malloc_peak.load(Ordering::Relaxed);
         let cnt = self.malloc_count.load(Ordering::Relaxed);
-        (*out).allocated.current = cur;
-        (*out).allocated.total = tot;
-        (*out).allocated.peak = pk;
-        (*out).malloc_count.total = cnt;
-        (*out).malloc_requested.total = tot;
-        (*out).malloc_normal.current = cur;
-        (*out).malloc_normal.total = tot;
-        (*out).malloc_normal.peak = pk;
-        (*out).malloc_normal_count.total = cnt;
-        (*out).pages.current = self.pages_current.load(Ordering::Relaxed);
-        (*out).pages.total = self.pages_total.load(Ordering::Relaxed);
-        (*out).pages.peak = self.pages_peak.load(Ordering::Relaxed);
+        out.allocated.current = cur;
+        out.allocated.total = tot;
+        out.allocated.peak = pk;
+        out.malloc_count.total = cnt;
+        out.malloc_requested.total = tot;
+        out.malloc_normal.current = cur;
+        out.malloc_normal.total = tot;
+        out.malloc_normal.peak = pk;
+        out.malloc_normal_count.total = cnt;
+        out.pages.current = self.pages_current.load(Ordering::Relaxed);
+        out.pages.total = self.pages_total.load(Ordering::Relaxed);
+        out.pages.peak = self.pages_peak.load(Ordering::Relaxed);
+    }
+
+    pub unsafe fn copy_into(&self, out: *mut Stats) {
+        if let Some(r) = out.as_mut() {
+            self.copy_into_ref(r);
+        }
+    }
+
+    pub fn add_into_ref(&self, out: &mut Stats) {
+        let cur = self.malloc_current.load(Ordering::Relaxed);
+        let tot = self.malloc_total.load(Ordering::Relaxed);
+        let pk = self.malloc_peak.load(Ordering::Relaxed);
+        let cnt = self.malloc_count.load(Ordering::Relaxed);
+        out.allocated.current += cur;
+        out.allocated.total += tot;
+        if pk > out.allocated.peak {
+            out.allocated.peak = pk;
+        }
+        out.malloc_count.total += cnt;
+        out.malloc_requested.total += tot;
+        out.malloc_normal.current += cur;
+        out.malloc_normal.total += tot;
+        if pk > out.malloc_normal.peak {
+            out.malloc_normal.peak = pk;
+        }
+        out.malloc_normal_count.total += cnt;
+        out.pages.current += self.pages_current.load(Ordering::Relaxed);
+        out.pages.total += self.pages_total.load(Ordering::Relaxed);
+        if self.pages_peak.load(Ordering::Relaxed) > out.pages.peak {
+            out.pages.peak = self.pages_peak.load(Ordering::Relaxed);
+        }
     }
 
     pub unsafe fn add_into(&self, out: *mut Stats) {
-        if out.is_null() {
-            return;
-        }
-        let cur = self.malloc_current.load(Ordering::Relaxed);
-        let tot = self.malloc_total.load(Ordering::Relaxed);
-        let pk = self.malloc_peak.load(Ordering::Relaxed);
-        let cnt = self.malloc_count.load(Ordering::Relaxed);
-        (*out).allocated.current += cur;
-        (*out).allocated.total += tot;
-        if pk > (*out).allocated.peak {
-            (*out).allocated.peak = pk;
-        }
-        (*out).malloc_count.total += cnt;
-        (*out).malloc_requested.total += tot;
-        (*out).malloc_normal.current += cur;
-        (*out).malloc_normal.total += tot;
-        if pk > (*out).malloc_normal.peak {
-            (*out).malloc_normal.peak = pk;
-        }
-        (*out).malloc_normal_count.total += cnt;
-        (*out).pages.current += self.pages_current.load(Ordering::Relaxed);
-        (*out).pages.total += self.pages_total.load(Ordering::Relaxed);
-        if self.pages_peak.load(Ordering::Relaxed) > (*out).pages.peak {
-            (*out).pages.peak = self.pages_peak.load(Ordering::Relaxed);
+        if let Some(r) = out.as_mut() {
+            self.add_into_ref(r);
         }
     }
 }

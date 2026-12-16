@@ -114,7 +114,7 @@ pub const DEBUG_FREED: u8 = 0xDF;
 pub const DEBUG_PADDING: u8 = 0xDE;
 const DEBUG_FILL_MAX: usize = 1024 * 1024;
 /// C `mi_ptr_encode_canary_freed`: bit 9 set so it cannot match a live canary.
-pub(crate) const CANARY_FREED: u32 = 0x00DEAD00;
+pub(crate) use crate::secure::CANARY_FREED;
 /// C `MI_BLOCK_TAG_GUARDED`: `block.next` of a sampled guarded allocation.
 const BLOCK_TAG_GUARDED: usize = usize::MAX;
 
@@ -224,46 +224,7 @@ impl Page {
 
 static KEY_SEQ: AtomicU64 = AtomicU64::new(0x9E37_79B9);
 
-unsafe fn init_keys(page: *mut Page) {
-    let seq = KEY_SEQ.fetch_add(0x9E37, Ordering::Relaxed);
-    #[cfg(not(kani))]
-    let ent = crate::hw::hardware_entropy_u64();
-    #[cfg(kani)]
-    let ent = 0u64;
-    let n = (seq ^ ent) as usize;
-    let a = ptrx::addr_mut(page);
-    (*page).key1 = a
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15u64 as usize)
-        .wrapping_add(n)
-        | 1;
-    (*page).key2 = (*page).key1.rotate_left(13) ^ n.wrapping_mul(0xA076_1D64_78BD_642Fu64 as usize);
-}
-
-#[inline]
-fn rotl(x: usize, k: usize) -> usize {
-    x.rotate_left((k & (usize::BITS as usize - 1)) as u32)
-}
-
-#[inline]
-fn rotr(x: usize, k: usize) -> usize {
-    x.rotate_right((k & (usize::BITS as usize - 1)) as u32)
-}
-
-/// Encode a pointer address into the free-list next field (C `mi_ptr_encode`).
-/// Integer-only so Kani can prove the roundtrip without OS mappings.
-///
-/// `null` is represented as the page address (passed in as `addr` by the
-/// caller), not the integer 0, so the encoded sentinel is not `(k2 <<< k1)+k1`.
-#[inline]
-pub(crate) fn encode_addr(key1: usize, key2: usize, addr: usize) -> usize {
-    rotl(addr ^ key2, key1).wrapping_add(key1)
-}
-
-/// Inverse of [`encode_addr`].
-#[inline]
-pub(crate) fn decode_addr(key1: usize, key2: usize, enc: usize) -> usize {
-    rotr(enc.wrapping_sub(key1), key1) ^ key2
-}
+pub(crate) use crate::secure::{decode_addr, encode_addr};
 
 #[inline]
 unsafe fn encode_ptr(page: *const Page, p: *mut Block) -> usize {
@@ -383,11 +344,7 @@ unsafe fn unprotect_meta_guards(page: *mut Page) {
     }
 }
 
-fn shuffle_usize(x: usize) -> usize {
-    x.wrapping_mul(0x9E37_79B9_7F4A_7C15u64 as usize)
-        .rotate_left(13)
-        ^ (x >> 7)
-}
+use crate::secure::shuffle_usize;
 
 /// Randomized free list (C `mi_page_free_list_extend_secure`, `MI_SECURE>=2`).
 pub(crate) unsafe fn init_local_free(
@@ -482,23 +439,14 @@ pub unsafe fn create(block_size: usize, map_size: usize, arena: *mut Arena) -> *
         return ptr::null_mut();
     }
 
-    (*page).magic = PAGE_MAGIC;
-    (*page).block_size = block_size;
-    (*page).capacity = capacity as u32;
-    (*page).used = 0;
-    (*page).local_free = ptr::null_mut();
-    (*page).thread_free = AtomicPtr::new(ptr::null_mut());
-    (*page).next = ptr::null_mut();
-    (*page).prev = ptr::null_mut();
-    (*page).heap = AtomicPtr::new(ptr::null_mut());
-    (*page).area = area;
-    (*page).map_base = base;
-    (*page).map_size = map_size;
-    (*page).flags = AtomicU32::new(0);
+    #[cfg(not(kani))]
+    let ent = crate::hw::hardware_entropy_u64();
+    #[cfg(kani)]
+    let ent = 0u64;
+    (*page).init_fields(block_size, capacity as u32, area, base, map_size, ent);
     if from_arena {
         (*page).set_arena_from(arena);
     }
-    init_keys(page);
     init_local_free(page, area, block_size, capacity);
     install_meta_guards(base, lead, meta);
     install_end_guard(base, map_size);
@@ -564,25 +512,17 @@ pub unsafe fn create_huge(
         unmap_page_memory(base, total, from_arena);
         return ptr::null_mut();
     }
-    (*page).magic = PAGE_MAGIC;
-    (*page).block_size = block_bytes;
-    (*page).capacity = 1;
-    (*page).used = 0;
+    #[cfg(not(kani))]
+    let ent = crate::hw::hardware_entropy_u64();
+    #[cfg(kani)]
+    let ent = 0u64;
+    (*page).init_fields(block_bytes, 1, area, base, total, ent);
     (*page).local_free = area as *mut Block;
-    (*page).thread_free = AtomicPtr::new(ptr::null_mut());
-    (*page).next = ptr::null_mut();
-    (*page).prev = ptr::null_mut();
-    (*page).heap = AtomicPtr::new(ptr::null_mut());
-    (*page).area = area;
-    (*page).map_base = base;
-    (*page).map_size = total;
-    (*page).flags = AtomicU32::new(0);
     if from_arena {
         (*page).set_arena_from(arena);
     } else {
         crate::stats::pages_os_allocated_add();
     }
-    init_keys(page);
     install_meta_guards(base, lead, meta);
     install_end_guard(base, total);
     page_map::set_range(base, total, page);
@@ -593,12 +533,9 @@ pub unsafe fn create_huge(
 /// After `MADV_DONTNEED` on an empty cached page, drop `local_free` (it
 /// pointed into reset memory) and mark the page so the next pop rebuilds it.
 pub unsafe fn after_purge(page: *mut Page) {
-    if page.is_null() {
-        return;
+    if let Some(pg) = page.as_mut() {
+        pg.after_purge_ref();
     }
-    (*page).local_free = ptr::null_mut();
-    (*page).purge_expire = 0;
-    (*page).set_purged(true);
 }
 
 /// Delayed purge of an empty, still-cached page (C arena `mi_arena_schedule_purge`
@@ -644,17 +581,20 @@ pub unsafe fn try_purge_empty(page: *mut Page, force: bool) -> bool {
 
 /// Commit a purged empty page and rebuild `local_free` (C re-extends after reset).
 pub unsafe fn revive_purged(page: *mut Page) {
-    if page.is_null() || !(*page).is_purged() {
+    let Some(pg) = page.as_mut() else {
         return;
+    };
+    let Some(n) = pg.revive_purged_bytes() else {
+        return;
+    };
+    if n != 0 {
+        os::reuse(pg.area, n);
     }
-    let cap = (*page).capacity as usize;
-    let bs = (*page).block_size;
-    let n = cap.saturating_mul(bs);
-    if !(*page).area.is_null() && n != 0 {
-        os::reuse((*page).area, n);
-    }
-    init_local_free(page, (*page).area, bs, cap);
-    (*page).set_purged(false);
+    let area = pg.area;
+    let bs = pg.block_size;
+    let cap = pg.capacity as usize;
+    init_local_free(page, area, bs, cap);
+    pg.set_purged(false);
 }
 
 /// Unmap the page: clear the page map, drop guard protection, `munmap` unless arena-backed.
@@ -861,6 +801,223 @@ pub unsafe fn push_thread_free(page: *mut Page, ptr: *mut u8) {
     }
 }
 
+impl Page {
+    /// Initialize per-page keys for pointer encoding (key1 is odd).
+    pub fn init_keys_ref(&mut self, ent: u64) {
+        let seq = KEY_SEQ.fetch_add(0x9E37, Ordering::Relaxed);
+        let n = (seq ^ ent) as usize;
+        let a = ptrx::addr(self as *const Page);
+        self.key1 = a
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15u64 as usize)
+            .wrapping_add(n)
+            | 1;
+        self.key2 = self.key1.rotate_left(13) ^ n.wrapping_mul(0xA076_1D64_78BD_642Fu64 as usize);
+    }
+
+    /// Initialize a freshly zeroed `Page` header (safe `&mut self` core).
+    #[allow(clippy::too_many_arguments)]
+    pub fn init_fields(
+        &mut self,
+        block_size: usize,
+        capacity: u32,
+        area: *mut u8,
+        map_base: *mut u8,
+        map_size: usize,
+        ent: u64,
+    ) {
+        self.magic = PAGE_MAGIC;
+        self.block_size = block_size;
+        self.capacity = capacity;
+        self.used = 0;
+        self.local_free = ptr::null_mut();
+        self.thread_free = AtomicPtr::new(ptr::null_mut());
+        self.next = ptr::null_mut();
+        self.prev = ptr::null_mut();
+        self.heap = AtomicPtr::new(ptr::null_mut());
+        self.area = area;
+        self.map_base = map_base;
+        self.map_size = map_size;
+        self.flags = AtomicU32::new(0);
+        self.init_keys_ref(ent);
+    }
+
+    /// True if `self` is under-utilized per `perc_threshold` (`0..=100`).
+    #[inline]
+    pub fn is_under_utilized_ref(&self, perc_threshold: usize) -> bool {
+        if self.used == self.capacity || self.prev.is_null() {
+            return false;
+        }
+        let cap = self.capacity as usize;
+        if cap == 0 {
+            return false;
+        }
+        if perc_threshold >= 100 {
+            return true;
+        }
+        perc_threshold >= (100 * self.used as usize) / cap
+    }
+
+    /// True if `addr` lies within `[area, area + capacity * block_size)`.
+    #[inline]
+    pub fn contains_addr(&self, addr: usize) -> bool {
+        let start = ptrx::addr(self.area);
+        let len = (self.capacity as usize).saturating_mul(self.block_size);
+        layout::in_range(start, len, addr)
+    }
+
+    /// Start address of the block containing `addr`, or `None`.
+    #[inline]
+    pub fn block_start_addr(&self, addr: usize) -> Option<usize> {
+        let start = ptrx::addr(self.area);
+        let bs = self.block_size;
+        let len = (self.capacity as usize).saturating_mul(bs);
+        layout::block_start(start, len, bs, addr)
+    }
+
+    /// True if `addr` is the exact start of a block in this page.
+    #[inline]
+    pub fn is_block_start_addr(&self, addr: usize) -> bool {
+        let start = ptrx::addr(self.area);
+        let bs = self.block_size;
+        let len = (self.capacity as usize).saturating_mul(bs);
+        layout::is_block_start(start, len, bs, addr)
+    }
+
+    /// Bytes charged to stats for this page (safe `&self` core).
+    #[inline]
+    pub fn stat_size_ref(&self, os_page: usize) -> usize {
+        if self.is_guarded() {
+            self.block_size.saturating_sub(os_page)
+        } else {
+            self.block_size
+        }
+    }
+
+    /// Guarded-page usable size from `addr` (safe `&self` core).
+    #[inline]
+    pub fn guarded_usable_size_addr(&self, addr: usize, os_page: usize) -> usize {
+        let bs = self.block_size;
+        if bs <= os_page {
+            return 0;
+        }
+        let guard = ptrx::addr(self.area) + bs - os_page;
+        if addr >= guard {
+            0
+        } else {
+            guard - addr
+        }
+    }
+
+    /// Safe `&self` decision for `realloc_is_in_place`.
+    #[inline]
+    pub fn realloc_is_in_place_ref(
+        &self,
+        usable: usize,
+        newsize: usize,
+        small_block_max: usize,
+        supports_reset: bool,
+        purge_delay: i64,
+    ) -> bool {
+        if newsize == 0 || newsize > usable {
+            return false;
+        }
+        if !self.is_guarded()
+            && newsize <= crate::alloc::SMALL_SIZE_MAX
+            && self.block_size > small_block_max
+        {
+            return false;
+        }
+        if newsize >= usable - (usable / 8) {
+            return true;
+        }
+        supports_reset
+            && self.capacity == 1
+            && !self.is_guarded()
+            && !self.is_pinned()
+            && self.block_size > crate::LARGE_MAX_OBJ_SIZE
+            && newsize >= usable / 2
+            && purge_delay >= 0
+    }
+
+    /// Safe `&self` range calculation for `shrink_in_place`.
+    #[inline]
+    pub fn shrink_in_place_range(
+        &self,
+        addr: usize,
+        newsize: usize,
+        usable: usize,
+        ps: usize,
+        supports_reset: bool,
+        purge_delay: i64,
+    ) -> Option<(usize, usize)> {
+        if supports_reset
+            && self.capacity == 1
+            && !self.is_guarded()
+            && !self.is_pinned()
+            && self.block_size > crate::LARGE_MAX_OBJ_SIZE
+            && newsize < usable
+            && purge_delay >= 0
+        {
+            let tail_start = crate::align_up(addr.saturating_add(newsize), ps);
+            let tail_end = addr.saturating_add(usable) & !(ps - 1);
+            if tail_end > tail_start {
+                return Some((tail_start, tail_end - tail_start));
+            }
+        }
+        None
+    }
+
+    /// Mark page as purged after OS reset (safe `&mut self` core).
+    #[inline]
+    pub fn after_purge_ref(&mut self) {
+        self.local_free = ptr::null_mut();
+        self.purge_expire = 0;
+        self.set_purged(true);
+    }
+
+    /// Safe `&self` eligibility check + byte span for `try_purge_empty`.
+    #[inline]
+    pub fn purge_candidate_bytes(&self) -> Option<usize> {
+        if self.used != 0
+            || self.is_purged()
+            || self.is_pinned()
+            || self.capacity == 1
+            || self.area.is_null()
+        {
+            return None;
+        }
+        let n = (self.capacity as usize).saturating_mul(self.block_size);
+        if n == 0 {
+            None
+        } else {
+            Some(n)
+        }
+    }
+
+    /// Safe `&self` byte span for `revive_purged`.
+    #[inline]
+    pub fn revive_purged_bytes(&self) -> Option<usize> {
+        if !self.is_purged() {
+            return None;
+        }
+        let n = (self.capacity as usize).saturating_mul(self.block_size);
+        if !self.area.is_null() && n != 0 {
+            Some(n)
+        } else {
+            Some(0)
+        }
+    }
+
+    /// Safe `&self` trailing guard-page offset for `unguard`.
+    #[inline]
+    pub fn unguard_offset(&self, os_page: usize) -> Option<usize> {
+        if !self.is_guarded() || self.block_size <= os_page || self.area.is_null() {
+            return None;
+        }
+        Some(self.block_size - os_page)
+    }
+}
+
 /// True if `ptr` lies in `[area, area + capacity * block_size)`.
 ///
 /// Integer core: [`layout::in_range`] (Kani `in_range_block_start`).
@@ -869,9 +1026,7 @@ pub unsafe fn contains(page: *mut Page, ptr: *const u8) -> bool {
     if page.is_null() || ptr.is_null() {
         return false;
     }
-    let start = ptrx::addr((*page).area);
-    let len = ((*page).capacity as usize).saturating_mul((*page).block_size);
-    layout::in_range(start, len, ptrx::addr(ptr))
+    (*page).contains_addr(ptrx::addr(ptr))
 }
 
 /// Block start containing `p` (C `_mi_page_ptr_unalign`).
@@ -882,10 +1037,7 @@ pub unsafe fn block_start_of(page: *mut Page, ptr: *const u8) -> *mut u8 {
     if page.is_null() || ptr.is_null() {
         return ptr::null_mut();
     }
-    let start = ptrx::addr((*page).area);
-    let bs = (*page).block_size;
-    let len = ((*page).capacity as usize).saturating_mul(bs);
-    match layout::block_start(start, len, bs, ptrx::addr(ptr)) {
+    match (*page).block_start_addr(ptrx::addr(ptr)) {
         Some(a) => ptrx::with_exposed(a),
         None => ptr::null_mut(),
     }
@@ -899,35 +1051,11 @@ pub unsafe fn is_block_start(page: *mut Page, ptr: *const u8) -> bool {
     if page.is_null() || ptr.is_null() {
         return false;
     }
-    let start = ptrx::addr((*page).area);
-    let bs = (*page).block_size;
-    let len = ((*page).capacity as usize).saturating_mul(bs);
-    layout::is_block_start(start, len, bs, ptrx::addr(ptr))
+    (*page).is_block_start_addr(ptrx::addr(ptr))
 }
 
-/// `malloc(0)` still needs a non-zero block; C treats 0 as one word.
-#[inline]
-pub fn request_size(size: usize) -> usize {
-    if size == 0 {
-        PTR_SIZE
-    } else {
-        size
-    }
-}
-
-/// Size class payload including the padding trailer.
-#[inline]
-pub fn padded_need(size: usize) -> usize {
-    request_size(size).saturating_add(PADDING_SIZE)
-}
-
-/// Truncate an encoded pointer to the padding canary (lowest 9 bits cleared so
-/// the low byte is 0 - Graphene-style C-string overflow - and bit 8 cannot
-/// match [`CANARY_FREED`]).
-#[inline]
-pub(crate) fn encode_canary(enc: u32) -> u32 {
-    enc & 0xFFFF_FE00
-}
+pub(crate) use crate::secure::encode_canary;
+pub use crate::secure::{padded_need, request_size};
 
 #[inline]
 unsafe fn canary(page: *const Page, block: *mut u8) -> u32 {
@@ -948,12 +1076,12 @@ pub unsafe fn write_padding(p: *mut u8, user_size: usize) {
     if page.is_null() || (*page).magic != PAGE_MAGIC || (*page).is_guarded() {
         return;
     }
-    if (*page).block_size < PADDING_SIZE || !is_block_start(page, p) {
+    if !is_block_start(page, p) {
         return;
     }
-    let bsize = (*page).block_size - PADDING_SIZE;
-    let user = user_size.min(bsize);
-    let delta = bsize - user;
+    let Some((user, delta)) = crate::secure::padding_delta((*page).block_size, user_size) else {
+        return;
+    };
     let pad = padding_ptr(page, p);
     (*pad).canary = canary(page, p);
     (*pad).delta = delta as u32;
@@ -998,17 +1126,13 @@ pub unsafe fn try_realloc_in_place(p: *mut u8, newsize: usize) -> bool {
 }
 
 unsafe fn decode_padding(page: *mut Page, block: *mut u8) -> Option<(usize, usize)> {
-    if (*page).block_size < PADDING_SIZE {
-        return None;
-    }
-    let bsize = (*page).block_size - PADDING_SIZE;
     let pad = padding_ptr(page, block);
-    let delta = (*pad).delta as usize;
-    if (*pad).canary == canary(page, block) && delta <= bsize {
-        Some((delta, bsize))
-    } else {
-        None
-    }
+    crate::secure::decode_padding_fields(
+        (*page).block_size,
+        (*pad).canary,
+        canary(page, block),
+        (*pad).delta,
+    )
 }
 
 /// Byte-precise usable size from `p` (remaining if `p` is an interior).
@@ -1017,17 +1141,7 @@ pub unsafe fn usable_size(page: *mut Page, p: *const u8) -> usize {
         return 0;
     }
     if (*page).is_guarded() {
-        let os = os::page_size();
-        let bs = (*page).block_size;
-        if bs <= os {
-            return 0;
-        }
-        let guard = ptrx::addr((*page).area) + bs - os;
-        let addr = ptrx::addr(p);
-        if addr >= guard {
-            return 0;
-        }
-        return guard - addr;
+        return (*page).guarded_usable_size_addr(ptrx::addr(p), os::page_size());
     }
     let block = block_start_of(page, p);
     if block.is_null() {
@@ -1063,50 +1177,32 @@ pub unsafe fn allocated_size(page: *mut Page, p: *const u8) -> usize {
 /// for a huge singleton block whose tail can be reset), and never leave a
 /// small request on a non-small page (so `mi_free_sized(p, newsize)` stays valid).
 pub unsafe fn realloc_is_in_place(page: *mut Page, usable: usize, newsize: usize) -> bool {
-    if page.is_null() || newsize == 0 || newsize > usable {
+    if page.is_null() {
         return false;
     }
     let small_block_max =
         crate::bin::good_size(crate::alloc::SMALL_SIZE_MAX).saturating_add(PADDING_SIZE);
-    if !(*page).is_guarded()
-        && newsize <= crate::alloc::SMALL_SIZE_MAX
-        && (*page).block_size > small_block_max
-    {
-        return false;
-    }
-    if newsize >= usable - (usable / 8) {
-        return true;
-    }
-    // Huge singleton page: stay in place when >= half and OS can reset tail.
-    if <os::HostMemory as os::BackingMemory>::SUPPORTS_RESET
-        && (*page).capacity == 1
-        && !(*page).is_guarded()
-        && !(*page).is_pinned()
-        && (*page).block_size > crate::LARGE_MAX_OBJ_SIZE
-        && newsize >= usable / 2
-        && crate::options::get(crate::options::OPTION_PURGE_DELAY) >= 0
-    {
-        return true;
-    }
-    false
+    (*page).realloc_is_in_place_ref(
+        usable,
+        newsize,
+        small_block_max,
+        <os::HostMemory as os::BackingMemory>::SUPPORTS_RESET,
+        crate::options::get(crate::options::OPTION_PURGE_DELAY),
+    )
 }
 
 /// Reset OS pages in the unused tail of a huge singleton block shrunk in place.
 pub unsafe fn shrink_in_place(page: *mut Page, p: *mut u8, newsize: usize, usable: usize) {
-    if <os::HostMemory as os::BackingMemory>::SUPPORTS_RESET
-        && !page.is_null()
-        && (*page).capacity == 1
-        && !(*page).is_guarded()
-        && !(*page).is_pinned()
-        && (*page).block_size > crate::LARGE_MAX_OBJ_SIZE
-        && newsize < usable
-        && crate::options::get(crate::options::OPTION_PURGE_DELAY) >= 0
-    {
-        let ps = os::page_size();
-        let tail_start = crate::align_up(ptrx::addr_mut(p).saturating_add(newsize), ps);
-        let tail_end = ptrx::addr_mut(p).saturating_add(usable) & !(ps - 1);
-        if tail_end > tail_start {
-            os::reset(p.with_addr(tail_start), tail_end - tail_start);
+    if let Some(pg) = page.as_ref() {
+        if let Some((tail_start, len)) = pg.shrink_in_place_range(
+            ptrx::addr_mut(p),
+            newsize,
+            usable,
+            os::page_size(),
+            <os::HostMemory as os::BackingMemory>::SUPPORTS_RESET,
+            crate::options::get(crate::options::OPTION_PURGE_DELAY),
+        ) {
+            os::reset(p.with_addr(tail_start), len);
         }
     }
 }
@@ -1116,11 +1212,7 @@ pub unsafe fn stat_size(page: *mut Page) -> usize {
     if page.is_null() {
         return 0;
     }
-    if (*page).is_guarded() {
-        (*page).block_size.saturating_sub(os::page_size())
-    } else {
-        (*page).block_size
-    }
+    (*page).stat_size_ref(os::page_size())
 }
 
 /// Verify padding, mark the canary as freed, and report overflow / double-free.
@@ -1166,15 +1258,13 @@ pub unsafe fn check_free(page: *mut Page, p: *mut u8) -> bool {
 
 /// Drop `PROT_NONE` on a guarded object's trailing OS page before `munmap`.
 pub unsafe fn unguard(page: *mut Page) {
-    if page.is_null() || !(*page).is_guarded() {
-        return;
-    }
     let os = os::page_size();
-    let bs = (*page).block_size;
-    if bs <= os || (*page).area.is_null() {
+    let Some(pg) = page.as_ref() else {
         return;
+    };
+    if let Some(off) = pg.unguard_offset(os) {
+        os::unprotect(pg.area.add(off), os);
     }
-    os::unprotect((*page).area.add(bs - os), os);
 }
 
 /// Tag a huge page as a sampled guarded allocation and protect the last OS page.

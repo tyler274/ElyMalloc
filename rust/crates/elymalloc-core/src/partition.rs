@@ -8,6 +8,8 @@
 //! Guarantees at every instant (including under concurrent multi-core races):
 //! - `sum(partition[i].live_bytes) <= global.live_bytes <= global_max_bytes`
 //! - `partition[i].live_bytes <= partition[i].max_bytes`
+//! - Generation-gated [`PartitionId`] prevents stale handles from charging,
+//!   releasing, or unregistering a reused slot
 //! - O(1) bounded Health Monitor snapshots (`all_partition_stats`, `global_stats`)
 //! - O(1) global accounting on single-partition or batch teardown (`restart_partition`, `restart_all`)
 
@@ -17,26 +19,41 @@ use crate::sync::{AtomicBool, AtomicU64, Ordering};
 /// Default maximum number of partitions in [`PartitionRegistry`].
 pub const DEFAULT_MAX_PARTITIONS: usize = 16;
 
-/// Opaque handle identifying a registered partition slot in [`PartitionRegistry`].
+/// Opaque generation-gated handle identifying a registered partition slot in
+/// [`PartitionRegistry`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PartitionId(pub usize);
+pub struct PartitionId {
+    index: usize,
+    generation: u64,
+}
 
 impl PartitionId {
+    #[inline]
+    const fn new(index: usize, generation: u64) -> Self {
+        Self { index, generation }
+    }
+
     /// Zero-based slot index inside [`PartitionRegistry`].
     #[inline]
     pub const fn index(self) -> usize {
-        self.0
+        self.index
+    }
+
+    /// Registration generation of this slot handle.
+    #[inline]
+    pub const fn generation(self) -> u64 {
+        self.generation
     }
 }
 
 /// Per-partition telemetry snapshot for Moss-RT Health Monitor (`all_partition_stats`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionStats {
-    /// Partition slot identifier.
+    /// Partition slot identifier (including active/last generation).
     pub id: PartitionId,
     /// `true` if this slot currently holds an active registered partition.
     pub active: bool,
-    /// Monotonic lifecycle generation counter (incremented on register/restart/unregister).
+    /// Monotonic lifecycle generation counter (incremented on register/unregister).
     pub generation: u64,
     /// Active [`ArenaConfig`] (`max_bytes`, `no_grow`) for this partition.
     pub config: ArenaConfig,
@@ -48,7 +65,7 @@ impl PartitionStats {
     #[inline]
     const fn empty(idx: usize) -> Self {
         Self {
-            id: PartitionId(idx),
+            id: PartitionId::new(idx, 0),
             active: false,
             generation: 0,
             config: ArenaConfig::unlimited(),
@@ -102,14 +119,21 @@ impl PartitionSlot {
             quota: ArenaQuota::new(ArenaConfig::unlimited()),
         }
     }
+
+    #[inline]
+    fn matches_active(&self, id: PartitionId) -> bool {
+        self.active.load(Ordering::Acquire)
+            && self.generation.load(Ordering::Acquire) == id.generation
+    }
 }
 
 /// Fixed-capacity `#![no_std]` multi-partition quota registry with a hard
 /// global memory cap and O(1) Health Monitor telemetry (`RT-M3b` / `RT-M5`).
 ///
 /// Uses a two-phase atomic reservation protocol (global budget reserved first,
-/// per-partition quota charged second) so `sum(partition.live_bytes)` can
-/// never exceed `global_max_bytes` even transiently under concurrent threads.
+/// per-partition quota charged second) and generation-gated [`PartitionId`]
+/// handles so `sum(partition.live_bytes)` can never exceed `global_max_bytes`
+/// and a reused slot can never be cross-charged by a stale handle.
 pub struct PartitionRegistry<const N: usize = DEFAULT_MAX_PARTITIONS> {
     global: ArenaQuota,
     slots: [PartitionSlot; N],
@@ -155,8 +179,8 @@ impl<const N: usize> PartitionRegistry<N> {
         self.global.stats()
     }
 
-    /// Register a new partition with `config`, returning its [`PartitionId`]
-    /// or `None` if all `N` slots are occupied.
+    /// Register a new partition with `config`, returning its generation-gated
+    /// [`PartitionId`] or `None` if all `N` slots are occupied.
     pub fn register(&self, config: ArenaConfig) -> Option<PartitionId> {
         for (idx, slot) in self.slots.iter().enumerate() {
             if slot
@@ -166,8 +190,11 @@ impl<const N: usize> PartitionRegistry<N> {
             {
                 let _ = slot.quota.reset_arena_stats();
                 slot.quota.configure(config);
-                slot.generation.fetch_add(1, Ordering::AcqRel);
-                return Some(PartitionId(idx));
+                let gen = slot
+                    .generation
+                    .fetch_add(1, Ordering::AcqRel)
+                    .wrapping_add(1);
+                return Some(PartitionId::new(idx, gen));
             }
         }
         None
@@ -177,16 +204,27 @@ impl<const N: usize> PartitionRegistry<N> {
     /// the global budget in O(1).
     ///
     /// Returns the partition's pre-unregister [`ArenaStats`], or `None` if `id`
-    /// was out of range or already inactive.
+    /// was out of range, already inactive, or belonged to a stale generation.
     pub fn unregister(&self, id: PartitionId) -> Option<ArenaStats> {
-        let slot = self.slots.get(id.0)?;
+        let slot = self.slots.get(id.index)?;
+        if slot
+            .generation
+            .compare_exchange(
+                id.generation,
+                id.generation.wrapping_add(1),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return None;
+        }
         if !slot.active.swap(false, Ordering::AcqRel) {
             return None;
         }
         let prev = slot.quota.stats();
         let reclaimed = slot.quota.reset_live_bytes();
         self.global.release(reclaimed);
-        slot.generation.fetch_add(1, Ordering::AcqRel);
         Some(prev)
     }
 
@@ -194,25 +232,32 @@ impl<const N: usize> PartitionRegistry<N> {
     /// `id`'s individual [`ArenaQuota`].
     ///
     /// Returns `true` if both budgets permit `bytes`, or `false` (leaving both
-    /// `live_bytes` counters unchanged) if `id` is inactive/invalid or either
-    /// quota would be exceeded.
+    /// `live_bytes` counters unchanged) if `id` is inactive/stale/invalid or
+    /// either quota would be exceeded.
     #[inline]
     pub fn try_charge(&self, id: PartitionId, bytes: usize) -> bool {
-        let Some(slot) = self.slots.get(id.0) else {
+        let Some(slot) = self.slots.get(id.index) else {
             return false;
         };
-        if !slot.active.load(Ordering::Acquire) {
+        if !slot.matches_active(id) {
             return false;
         }
         if !self.global.try_charge(bytes) {
             return false;
         }
-        if !slot.active.load(Ordering::Acquire) {
+        if !slot.matches_active(id) {
             self.global.rollback_charge(bytes, false);
             return false;
         }
         if !slot.quota.try_charge(bytes) {
             self.global.rollback_charge(bytes, false);
+            return false;
+        }
+        if !slot.matches_active(id) {
+            let actual = slot.quota.rollback_charge_checked(bytes, false);
+            if actual > 0 {
+                self.global.rollback_charge(actual, false);
+            }
             return false;
         }
         true
@@ -221,16 +266,20 @@ impl<const N: usize> PartitionRegistry<N> {
     /// Credit back `bytes` freed from partition `id` to both the partition's
     /// [`ArenaQuota`] and the global budget.
     ///
-    /// Uses `release_checked` so concurrent `release` + `restart_partition`
-    /// never double-credits the global budget.
+    /// Uses `release_checked` and generation gating so concurrent `release`,
+    /// `restart_partition`, or `unregister` never double-credits the global
+    /// budget or touches a reused slot.
     #[inline]
     pub fn release(&self, id: PartitionId, bytes: usize) {
         if bytes == 0 {
             return;
         }
-        let Some(slot) = self.slots.get(id.0) else {
+        let Some(slot) = self.slots.get(id.index) else {
             return;
         };
+        if !slot.matches_active(id) {
+            return;
+        }
         let actual = slot.quota.release_checked(bytes);
         if actual > 0 {
             self.global.release(actual);
@@ -238,16 +287,17 @@ impl<const N: usize> PartitionRegistry<N> {
     }
 
     /// Roll back a previously charged allocation on partition `id` that failed
-    /// downstream (e.g. `no_grow` slab exhaustion).
+    /// downstream (e.g. `no_grow` slab exhaustion), symmetrically decrementing
+    /// both `slot.quota.alloc_count` and `global.alloc_count`.
     #[inline]
     pub fn rollback_charge(&self, id: PartitionId, bytes: usize, count_rejection: bool) {
-        let Some(slot) = self.slots.get(id.0) else {
+        let Some(slot) = self.slots.get(id.index) else {
             return;
         };
-        let actual = slot.quota.release_checked(bytes);
-        if count_rejection {
-            slot.quota.record_rejection();
+        if !slot.matches_active(id) {
+            return;
         }
+        let actual = slot.quota.rollback_charge_checked(bytes, count_rejection);
         if actual > 0 {
             self.global.rollback_charge(actual, false);
         }
@@ -256,8 +306,8 @@ impl<const N: usize> PartitionRegistry<N> {
     /// Access the underlying [`ArenaQuota`] of an active partition slot.
     #[inline]
     pub fn partition_quota(&self, id: PartitionId) -> Option<&ArenaQuota> {
-        let slot = self.slots.get(id.0)?;
-        if !slot.active.load(Ordering::Acquire) {
+        let slot = self.slots.get(id.index)?;
+        if !slot.matches_active(id) {
             return None;
         }
         Some(&slot.quota)
@@ -267,17 +317,17 @@ impl<const N: usize> PartitionRegistry<N> {
     /// (`RT-M6.4`).
     ///
     /// Zeroes the partition's `live_bytes`, credits the reclaimed bytes back to
-    /// the global budget in O(1), increments its generation counter, and
-    /// optionally clears cumulative telemetry (`reset_telemetry == true`).
+    /// the global budget in O(1), and optionally clears cumulative telemetry
+    /// (`reset_telemetry == true`) while keeping `id`'s registration generation
+    /// valid.
     pub fn restart_partition(&self, id: PartitionId, reset_telemetry: bool) -> Option<ArenaStats> {
-        let slot = self.slots.get(id.0)?;
-        if !slot.active.load(Ordering::Acquire) {
+        let slot = self.slots.get(id.index)?;
+        if !slot.matches_active(id) {
             return None;
         }
         let before = slot.quota.stats();
         let reclaimed = slot.quota.reset_live_bytes();
         self.global.release(reclaimed);
-        slot.generation.fetch_add(1, Ordering::AcqRel);
         if reset_telemetry {
             let _ = slot.quota.reset_arena_stats();
         }
@@ -287,11 +337,10 @@ impl<const N: usize> PartitionRegistry<N> {
     /// Deterministic batch partition teardown/restart across all active slots
     /// (`RT-M5` / `RT-M6.4`).
     ///
-    /// Zeroes every active partition's `live_bytes`, increments each active
-    /// generation counter, and credits the total reclaimed bytes back to the
-    /// global budget in a single O(1) atomic operation. When
-    /// `reset_telemetry` is `true`, cumulative counters on all active
-    /// partitions and the global tracker are also zeroed.
+    /// Zeroes every active partition's `live_bytes` and credits the total
+    /// reclaimed bytes back to the global budget in a single O(1) atomic
+    /// operation. When `reset_telemetry` is `true`, cumulative counters on all
+    /// active partitions and the global tracker are also zeroed.
     ///
     /// Returns the total `live_bytes` reclaimed across all partitions.
     pub fn restart_all(&self, reset_telemetry: bool) -> usize {
@@ -300,7 +349,6 @@ impl<const N: usize> PartitionRegistry<N> {
             if slot.active.load(Ordering::Acquire) {
                 let reclaimed = slot.quota.reset_live_bytes();
                 total_reclaimed = total_reclaimed.saturating_add(reclaimed);
-                slot.generation.fetch_add(1, Ordering::AcqRel);
                 if reset_telemetry {
                     let _ = slot.quota.reset_arena_stats();
                 }
@@ -326,14 +374,13 @@ impl<const N: usize> PartitionRegistry<N> {
     /// O(1) telemetry snapshot for a single partition slot.
     #[inline]
     pub fn partition_stats(&self, id: PartitionId) -> Option<PartitionStats> {
-        let slot = self.slots.get(id.0)?;
-        let active = slot.active.load(Ordering::Acquire);
-        if !active {
+        let slot = self.slots.get(id.index)?;
+        if !slot.matches_active(id) {
             return None;
         }
         Some(PartitionStats {
             id,
-            active,
+            active: true,
             generation: slot.generation.load(Ordering::Acquire),
             config: slot.quota.config(),
             stats: slot.quota.stats(),
@@ -347,13 +394,14 @@ impl<const N: usize> PartitionRegistry<N> {
         let mut active_partitions = 0usize;
         for (idx, (slot, out)) in self.slots.iter().zip(partitions.iter_mut()).enumerate() {
             let active = slot.active.load(Ordering::Acquire);
+            let generation = slot.generation.load(Ordering::Acquire);
             if active {
                 active_partitions += 1;
             }
             *out = PartitionStats {
-                id: PartitionId(idx),
+                id: PartitionId::new(idx, generation),
                 active,
-                generation: slot.generation.load(Ordering::Acquire),
+                generation,
                 config: slot.quota.config(),
                 stats: slot.quota.stats(),
             };
@@ -406,5 +454,37 @@ mod tests {
         assert_eq!(snap3.global.live_bytes, 0);
         assert_eq!(snap3.global.peak_bytes, 0);
         assert_eq!(snap3.global.alloc_count, 0);
+    }
+
+    #[test]
+    fn partition_registry_generation_gating_and_rollback_symmetry() {
+        let reg = PartitionRegistry::<2>::new(512);
+        let p0_gen1 = reg.register(ArenaConfig::hard_rt(256)).expect("slot 0");
+        assert!(reg.try_charge(p0_gen1, 128));
+        reg.rollback_charge(p0_gen1, 128, true);
+
+        let snap = reg.partition_stats(p0_gen1).unwrap().stats;
+        assert_eq!(snap.live_bytes, 0);
+        assert_eq!(snap.alloc_count, 0);
+        assert_eq!(snap.quota_rejections, 1);
+        assert_eq!(reg.global_stats().alloc_count, 0);
+
+        // Unregister and re-register slot 0; stale p0_gen1 must be rejected.
+        assert!(reg.unregister(p0_gen1).is_some());
+        let p0_gen2 = reg
+            .register(ArenaConfig::hard_rt(256))
+            .expect("reused slot 0");
+        assert_eq!(p0_gen2.index(), p0_gen1.index());
+        assert_ne!(p0_gen2.generation(), p0_gen1.generation());
+
+        assert!(!reg.try_charge(p0_gen1, 64));
+        assert!(reg.unregister(p0_gen1).is_none());
+        assert!(reg.restart_partition(p0_gen1, false).is_none());
+        assert!(reg.partition_stats(p0_gen1).is_none());
+
+        assert!(reg.try_charge(p0_gen2, 64));
+        reg.release(p0_gen1, 64); // Stale release must not touch gen2.
+        assert_eq!(reg.partition_stats(p0_gen2).unwrap().stats.live_bytes, 64);
+        assert_eq!(reg.global_stats().live_bytes, 64);
     }
 }

@@ -25,9 +25,11 @@ my $root = $ARGV[0];
 $root =~ s{/$}{};
 
 my %pure_safe = map { $_ => 1 } qw(
+    bin.rs
     layout.rs
     partition.rs
     ptrx.rs
+    secure.rs
     sync.rs
     verify/rt_quota.rs
 );
