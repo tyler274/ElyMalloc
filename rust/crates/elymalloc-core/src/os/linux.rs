@@ -38,7 +38,7 @@ unsafe fn mmap_hugetlb(hint: *mut u8, size: usize, page_flag: i32) -> *mut u8 {
     unix::clip_va(p.cast::<u8>(), size, true)
 }
 
-unsafe fn mmap_large_at(hint: *mut u8, size: usize, huge_1g: bool, large_only: bool) -> *mut u8 {
+fn mmap_large_at(hint: *mut u8, size: usize, huge_1g: bool, large_only: bool) -> *mut u8 {
     if size == 0 || size & (LARGE_OS_PAGE_SIZE - 1) != 0 {
         return ptr::null_mut();
     }
@@ -59,13 +59,13 @@ unsafe fn mmap_large_at(hint: *mut u8, size: usize, huge_1g: bool, large_only: b
         && size & (HUGE_OS_PAGE_SIZE - 1) == 0
         && !HUGE_1G_UNAVAILABLE.load(Ordering::Relaxed)
     {
-        p = mmap_hugetlb(hint, size, MAP_HUGE_1GB);
+        p = unsafe { mmap_hugetlb(hint, size, MAP_HUGE_1GB) };
         if p.is_null() {
             HUGE_1G_UNAVAILABLE.store(true, Ordering::Relaxed);
         }
     }
     if p.is_null() {
-        p = mmap_hugetlb(hint, size, MAP_HUGE_2MB);
+        p = unsafe { mmap_hugetlb(hint, size, MAP_HUGE_2MB) };
     }
     if p.is_null() && !large_only {
         LARGE_TRY_SKIP.store(8, Ordering::Release);

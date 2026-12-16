@@ -622,3 +622,74 @@ fn loom_partition_registry_concurrent_try_alloc_deterministic_and_restart() {
         assert_eq!(snap.global.live_bytes, 0);
     });
 }
+
+#[test]
+fn loom_partition_registry_generation_gated_slot_reuse() {
+    loom::model(|| {
+        let reg = Arc::new(PartitionRegistry::<1>::new(128));
+        let p0_gen1 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        assert!(reg.try_charge(p0_gen1, 64));
+        assert!(reg.unregister(p0_gen1).is_some());
+
+        let p0_gen2 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        assert_ne!(p0_gen1.generation(), p0_gen2.generation());
+
+        let r1 = Arc::clone(&reg);
+        let t1 = thread::spawn(move || {
+            assert!(!r1.try_charge(p0_gen1, 64));
+            r1.release(p0_gen1, 64);
+            assert!(r1.restart_partition(p0_gen1, false).is_none());
+            assert!(r1.unregister(p0_gen1).is_none());
+        });
+
+        let r2 = Arc::clone(&reg);
+        let t2 = thread::spawn(move || {
+            assert!(r2.try_charge(p0_gen2, 64));
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        assert_eq!(reg.partition_stats(p0_gen2).unwrap().stats.live_bytes, 64);
+        assert_eq!(reg.global_stats().live_bytes, 64);
+    });
+}
+
+#[test]
+fn loom_partition_registry_concurrent_unregister_and_register() {
+    loom::model(|| {
+        let reg = Arc::new(PartitionRegistry::<1>::new(128));
+        let p0_gen1 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        assert!(reg.try_charge(p0_gen1, 64));
+
+        let r1 = Arc::clone(&reg);
+        let t1 = thread::spawn(move || {
+            let prev = r1.unregister(p0_gen1).expect("unregister gen1");
+            assert_eq!(prev.live_bytes, 64);
+        });
+
+        let r2 = Arc::clone(&reg);
+        let t2 = thread::spawn(move || {
+            if let Some(p0_gen2) = r2.register(ArenaConfig::hard_rt(128)) {
+                assert_ne!(p0_gen2.generation(), p0_gen1.generation());
+                assert!(r2.try_charge(p0_gen2, 64));
+                Some(p0_gen2)
+            } else {
+                None
+            }
+        });
+
+        t1.join().unwrap();
+        let maybe_gen2 = t2.join().unwrap();
+
+        let expected_live = match maybe_gen2 {
+            Some(p0_gen2) => {
+                let s = reg.partition_stats(p0_gen2).unwrap().stats.live_bytes;
+                assert_eq!(s, 64);
+                s
+            }
+            None => 0,
+        };
+        assert_eq!(reg.global_stats().live_bytes, expected_live);
+    });
+}

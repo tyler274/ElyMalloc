@@ -106,6 +106,7 @@ pub mod partition;
 mod profile;
 mod ptrx;
 mod quarantine;
+mod secure;
 mod spin;
 pub mod stats;
 pub mod subproc;

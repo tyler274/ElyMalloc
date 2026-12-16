@@ -245,6 +245,51 @@ mod tests {
         assert_eq!(snap_cold.global.peak_bytes, 0);
         assert_eq!(snap_cold.global.alloc_count, 0);
     }
+
+    #[test]
+    fn partition_registry_generation_gating_and_rollback_symmetry_fixed() {
+        let reg = PartitionRegistry::<1>::new(512);
+        let p0_gen1 = reg.register(ArenaConfig::hard_rt(256)).unwrap();
+        assert!(reg.try_charge(p0_gen1, 0));
+        reg.rollback_charge(p0_gen1, 0, true);
+        assert_eq!(reg.partition_stats(p0_gen1).unwrap().stats.alloc_count, 0);
+        assert_eq!(reg.global_stats().alloc_count, 0);
+        assert!(reg.try_charge(p0_gen1, 64));
+        reg.rollback_charge(p0_gen1, 64, true);
+        assert_eq!(reg.partition_stats(p0_gen1).unwrap().stats.alloc_count, 0);
+        assert_eq!(reg.global_stats().alloc_count, 0);
+
+        assert!(reg.unregister(p0_gen1).is_some());
+        let p0_gen2 = reg.register(ArenaConfig::hard_rt(256)).unwrap();
+        assert_eq!(p0_gen2.index(), p0_gen1.index());
+        assert_ne!(p0_gen2.generation(), p0_gen1.generation());
+
+        assert!(reg.try_charge(p0_gen2, 128));
+        assert!(!reg.try_charge(p0_gen1, 64));
+        reg.release(p0_gen1, 64);
+        assert!(reg.restart_partition(p0_gen1, false).is_none());
+        assert!(reg.unregister(p0_gen1).is_none());
+
+        assert_eq!(reg.partition_stats(p0_gen2).unwrap().stats.live_bytes, 128);
+        assert_eq!(reg.global_stats().live_bytes, 128);
+    }
+
+    #[test]
+    fn secure_codec_roundtrip_and_padding_bounds_fixed() {
+        let k1 = 0x1357_9BDF_2468_ACE1u64 as usize;
+        let k2 = 0xCAFE_BABE_DEAD_BEEFu64 as usize;
+        let addr = 0x0000_7FFF_1234_5670usize;
+        let enc = crate::secure::encode_addr(k1, k2, addr);
+        assert_eq!(crate::secure::decode_addr(k1, k2, enc), addr);
+        let c = crate::secure::block_canary(k1, k2, addr);
+        assert_ne!(c, crate::secure::CANARY_FREED);
+        assert_eq!(c & 0x1FF, 0);
+
+        let (user, delta) = crate::secure::padding_delta(64, 40).unwrap();
+        assert_eq!((user, delta), (40, 16));
+        let (d, bsize) = crate::secure::decode_padding_fields(64, c, c, delta as u32).unwrap();
+        assert_eq!(crate::secure::usable_size_from_delta(d, bsize, 0), 40);
+    }
 }
 
 #[cfg(kani)]
@@ -522,5 +567,70 @@ mod kani_proofs {
         assert_eq!(cold.global.live_bytes, 0);
         assert_eq!(cold.global.peak_bytes, 0);
         assert_eq!(cold.global.alloc_count, 0);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn rt_partition_registry_generation_gating_and_rollback_symmetry() {
+        let global_max: usize = kani::any();
+        let max_0: usize = kani::any();
+        let charge_b: usize = kani::any();
+        let stale_b: usize = kani::any();
+
+        let reg = PartitionRegistry::<1>::new(global_max);
+        let p0_gen1 = reg.register(ArenaConfig::hard_rt(max_0)).unwrap();
+
+        if reg.try_charge(p0_gen1, charge_b) {
+            reg.rollback_charge(p0_gen1, charge_b, true);
+            assert_eq!(reg.partition_stats(p0_gen1).unwrap().stats.live_bytes, 0);
+            assert_eq!(reg.partition_stats(p0_gen1).unwrap().stats.alloc_count, 0);
+            assert_eq!(reg.global_stats().alloc_count, 0);
+        }
+
+        assert!(reg.unregister(p0_gen1).is_some());
+        let p0_gen2 = reg.register(ArenaConfig::hard_rt(max_0)).unwrap();
+        assert_eq!(p0_gen2.index(), p0_gen1.index());
+        assert_ne!(p0_gen2.generation(), p0_gen1.generation());
+
+        let gen2_ok = reg.try_charge(p0_gen2, charge_b);
+        let gen2_before = reg.partition_stats(p0_gen2).unwrap().stats.live_bytes;
+
+        // Stale gen1 handle must be rejected on every operation without touching gen2.
+        assert!(!reg.try_charge(p0_gen1, stale_b));
+        reg.release(p0_gen1, stale_b);
+        assert!(reg.restart_partition(p0_gen1, false).is_none());
+        assert!(reg.unregister(p0_gen1).is_none());
+
+        let gen2_after = reg.partition_stats(p0_gen2).unwrap().stats.live_bytes;
+        assert_eq!(gen2_after, gen2_before);
+        assert_eq!(reg.global_stats().live_bytes, gen2_after);
+        assert!(gen2_after <= global_max);
+        assert!(gen2_after <= max_0);
+        if gen2_ok {
+            assert_eq!(gen2_after, charge_b);
+        }
+    }
+
+    #[kani::proof]
+    fn rt_secure_codec_roundtrip_and_padding_bounds() {
+        let k1: usize = kani::any();
+        let k2: usize = kani::any();
+        let addr: usize = kani::any();
+        let enc = crate::secure::encode_addr(k1, k2, addr);
+        assert_eq!(crate::secure::decode_addr(k1, k2, enc), addr);
+
+        let c = crate::secure::block_canary(k1, k2, addr);
+        assert_eq!(c & 0x1FF, 0);
+        assert_ne!(c, crate::secure::CANARY_FREED);
+
+        let block_size: usize = kani::any();
+        let user_size: usize = kani::any();
+        kani::assume(block_size >= PADDING_SIZE && block_size <= crate::LARGE_MAX_OBJ_SIZE);
+        let (user, delta) = crate::secure::padding_delta(block_size, user_size).unwrap();
+        assert!(delta <= block_size - PADDING_SIZE);
+        let (d, bsize) =
+            crate::secure::decode_padding_fields(block_size, c, c, delta as u32).unwrap();
+        assert_eq!(d, delta);
+        assert_eq!(crate::secure::usable_size_from_delta(d, bsize, 0), user);
     }
 }
