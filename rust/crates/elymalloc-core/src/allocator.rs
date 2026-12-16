@@ -1204,6 +1204,20 @@ impl<'a, const N: usize> PartitionedArena<'a, N> {
             .restart_partition(self.id, reset_telemetry)
             .unwrap_or(arena_prev)
     }
+
+    /// Bulk-destroy all pages in this partition's arena heap, unregister from
+    /// the [`PartitionRegistry`], and unmap the underlying arena.
+    ///
+    /// # Safety
+    /// Every allocation obtained from this partition must be dead and never
+    /// accessed or freed afterwards.
+    pub unsafe fn destroy(self) {
+        let this = ManuallyDrop::new(self);
+        let _ = this.registry.unregister(this.id);
+        // SAFETY: Caller guarantees all allocations from `this.alloc` are dead;
+        // `ManuallyDrop` prevents `PartitionedArena::drop` from running after `ptr::read`.
+        unsafe { ptr::read(&raw const this.alloc).destroy() };
+    }
 }
 
 impl<const N: usize> Drop for PartitionedArena<'_, N> {
@@ -1907,6 +1921,12 @@ mod tests {
             reg.global_stats().live_bytes,
             reg.partition_stats(p1.id()).unwrap().stats.live_bytes
         );
+
+        unsafe {
+            p0.destroy();
+            p1.destroy();
+        }
+        assert_eq!(reg.global_stats().live_bytes, 0);
     }
 
     #[cfg(feature = "allocator-api")]
@@ -1938,5 +1958,6 @@ mod tests {
         drop(v);
         drop(b);
         assert_eq!(reg.global_stats().live_bytes, 0);
+        unsafe { p0.destroy() };
     }
 }
