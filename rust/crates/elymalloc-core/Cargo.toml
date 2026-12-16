@@ -26,8 +26,11 @@ windows-sys = { version = "0.59", default-features = false, features = [
     "Win32_System_SystemInformation",
 ] }
 
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
 [lib]
 name = "elymalloc_core"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }

@@ -32,7 +32,7 @@ const BIT_RDSEED: u32 = 1 << 1;
 const BIT_ERMS: u32 = 1 << 2;
 const BIT_FSRM: u32 = 1 << 3;
 const BIT_CLZERO: u32 = 1 << 4;
-#[cfg(all(target_arch = "x86_64", not(kani)))]
+#[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
 const BIT_INIT: u32 = 1 << 31;
 
 /// Runtime-probed CPU feature flags relevant to `elymalloc-core`.
@@ -119,7 +119,7 @@ impl CpuFeatures {
 /// Detect and cache CPU features once per process/kernel boot.
 #[inline]
 pub fn cpu_features() -> CpuFeatures {
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
     {
         use core::sync::atomic::{AtomicU32, Ordering};
         static CACHED: AtomicU32 = AtomicU32::new(0);
@@ -133,13 +133,13 @@ pub fn cpu_features() -> CpuFeatures {
         CACHED.store(detected.bits | BIT_INIT, Ordering::Relaxed);
         detected
     }
-    #[cfg(not(all(target_arch = "x86_64", not(kani))))]
+    #[cfg(not(all(target_arch = "x86_64", not(any(kani, miri)))))]
     {
         CpuFeatures::empty()
     }
 }
 
-#[cfg(all(target_arch = "x86_64", not(kani)))]
+#[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
 fn detect_x86_64() -> CpuFeatures {
     use core::arch::x86_64::{__cpuid, __cpuid_count};
     let max_std = __cpuid(0).eax;
@@ -256,7 +256,7 @@ pub(crate) unsafe fn clzero_zero_bytes_with(
 /// `p` must be valid for writes of `n` bytes when `n > 0`.
 #[inline]
 pub unsafe fn clzero_zero_bytes(p: *mut u8, n: usize) {
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
     {
         if cpu_features().has_clzero() {
             clzero_zero_bytes_with(p, n, |lp| {
@@ -284,7 +284,7 @@ pub unsafe fn rep_stosb_zero_bytes(p: *mut u8, n: usize) {
     if p.is_null() || n == 0 {
         return;
     }
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
     {
         let f = cpu_features();
         if f.has_erms() || f.has_fsrm() {
@@ -320,7 +320,7 @@ pub unsafe fn zero_bytes_fast(p: *mut u8, n: usize) {
     if p.is_null() || n == 0 {
         return;
     }
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
     {
         let f = cpu_features();
         if n >= CLZERO_MIN_LEN && f.has_clzero() {
@@ -428,7 +428,7 @@ pub fn sample_entropy_with(
     }
 }
 
-#[cfg(all(target_arch = "x86_64", not(kani)))]
+#[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
 #[inline]
 unsafe fn try_rdseed_u64() -> Option<u64> {
     let val: u64;
@@ -447,7 +447,7 @@ unsafe fn try_rdseed_u64() -> Option<u64> {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", not(kani)))]
+#[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
 #[inline]
 unsafe fn try_rdrand_u64() -> Option<u64> {
     let val: u64;
@@ -466,11 +466,13 @@ unsafe fn try_rdrand_u64() -> Option<u64> {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", not(kani)))]
+#[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
 #[inline]
 fn rdtsc_u64() -> u64 {
     let lo: u32;
     let hi: u32;
+    // SAFETY: `rdtsc` is a baseline x86_64 user/kernel instruction that reads
+    // the timestamp counter into `eax`/`edx` without touching memory or flags.
     unsafe {
         core::arch::asm!(
             "rdtsc",
@@ -494,20 +496,23 @@ const fn splitmix64(mut x: u64) -> u64 {
 /// `RDTSC` / counter mix) for `MI_SECURE` canaries and freelist cookies.
 #[inline]
 pub fn sample_hardware_entropy() -> EntropySample {
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
     {
         let f = cpu_features();
         sample_entropy_with(
             f.has_rdseed(),
             f.has_rdrand(),
+            // SAFETY: `try_rdseed_u64` is only invoked when `f.has_rdseed()` is true.
             || unsafe { try_rdseed_u64() },
+            // SAFETY: `try_rdrand_u64` is only invoked when `f.has_rdrand()` is true.
             || unsafe { try_rdrand_u64() },
             || splitmix64(rdtsc_u64()),
         )
     }
-    #[cfg(all(target_arch = "aarch64", not(kani)))]
+    #[cfg(all(target_arch = "aarch64", not(any(kani, miri))))]
     {
         let cnt: u64;
+        // SAFETY: `cntvct_el0` is the architectural AArch64 virtual counter register.
         unsafe {
             core::arch::asm!("mrs {cnt}, cntvct_el0", cnt = out(reg) cnt, options(nomem, nostack, preserves_flags));
         }
@@ -518,8 +523,8 @@ pub fn sample_hardware_entropy() -> EntropySample {
         }
     }
     #[cfg(not(any(
-        all(target_arch = "x86_64", not(kani)),
-        all(target_arch = "aarch64", not(kani))
+        all(target_arch = "x86_64", not(any(kani, miri))),
+        all(target_arch = "aarch64", not(any(kani, miri)))
     )))]
     {
         EntropySample {

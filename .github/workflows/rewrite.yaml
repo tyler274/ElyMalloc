@@ -180,6 +180,30 @@ jobs:
           working-directory: rust
           args: -p vma-core
 
+  miri-loom-tcb:
+    name: Miri (Tree Borrows) + Loom SMP + TCB Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Framekernel TCB unsafe inventory & SAFETY audit
+        run: ./rust/tests/tcb-unsafe-audit.sh
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri, rust-src
+      - name: Miri Tree Borrows (elymalloc-core)
+        working-directory: rust
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows"
+        run: |
+          cargo +nightly miri test -p elymalloc-core --all-features --lib -- --test-threads=1
+      - name: Loom SMP concurrency model-checking (elymalloc-core)
+        working-directory: rust
+        env:
+          RUSTFLAGS: "--cfg loom"
+        run: |
+          cargo +nightly test -p elymalloc-core --release --lib loom_tests -- --test-threads=1
+
   nixos-malloc:
     name: NixOS VM (memoryAllocator preload)
     runs-on: ubuntu-latest

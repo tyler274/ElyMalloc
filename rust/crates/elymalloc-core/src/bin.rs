@@ -74,13 +74,35 @@ pub fn bin_for_size(size: usize) -> usize {
 
 fn build_bin_sizes() -> [usize; BIN_COUNT] {
     let mut sizes = [0usize; BIN_COUNT];
-    let mut sz = 0usize;
-    while sz <= LARGE_MAX_OBJ_SIZE {
+    // `bin_for_size(sz)` depends only on `wsize = ceil(sz / PTR_SIZE)`.
+    // Visit every small word size (`1..=16`) directly, then jump to the largest
+    // `wsize` in each `(msb, top2)` bucket so initialization is O(BIN_COUNT)
+    // rather than scanning all `LARGE_MAX_OBJ_SIZE` bytes one by one.
+    let mut wsize = 1usize;
+    while wsize <= 16 && wsize <= LARGE_MAX_OBJ_WSIZE {
+        let sz = wsize * PTR_SIZE;
         let bin = bin_for_size(sz);
         if bin < BIN_HUGE {
             sizes[bin] = sz;
         }
-        sz += 1;
+        wsize += 1;
+    }
+    let mut b = 4u32;
+    while (1usize << b) <= LARGE_MAX_OBJ_WSIZE {
+        let shift = b - 2;
+        let low_mask = (1usize << shift) - 1;
+        let mut q = 0usize;
+        while q < 4 {
+            let max_w = ((4usize | q) << shift) | low_mask;
+            let max_wsize = max_w.saturating_add(1).min(LARGE_MAX_OBJ_WSIZE);
+            let sz = max_wsize.saturating_mul(PTR_SIZE).min(LARGE_MAX_OBJ_SIZE);
+            let bin = bin_for_size(sz);
+            if bin < BIN_HUGE && sz > sizes[bin] {
+                sizes[bin] = sz;
+            }
+            q += 1;
+        }
+        b += 1;
     }
     sizes[0] = 0;
     if sizes[1] == 0 {
@@ -192,11 +214,15 @@ mod tests {
     fn bins_are_monotonic() {
         init_bin_sizes();
         let mut prev = 0;
-        for sz in 1..=LARGE_MAX_OBJ_SIZE {
+        let step = if cfg!(miri) { 257 } else { 1 };
+        let mut sz = 1;
+        while sz <= LARGE_MAX_OBJ_SIZE {
             let bin = bin_for_size(sz);
             assert!(bin >= prev, "size {sz} bin {bin} < {prev}");
             prev = bin;
+            sz += if cfg!(miri) && sz < 1024 { 1 } else { step };
         }
+        assert!(bin_for_size(LARGE_MAX_OBJ_SIZE) >= prev);
         assert_eq!(bin_for_size(LARGE_MAX_OBJ_SIZE + 1), BIN_HUGE);
     }
 
@@ -204,10 +230,32 @@ mod tests {
     fn bin_count_is_73() {
         init_bin_sizes();
         let mut max_bin = 0;
-        for sz in 1..=LARGE_MAX_OBJ_SIZE {
+        let step = if cfg!(miri) { 257 } else { 1 };
+        let mut sz = 1;
+        while sz <= LARGE_MAX_OBJ_SIZE {
             max_bin = max_bin.max(bin_for_size(sz));
+            sz += if cfg!(miri) && sz < 1024 { 1 } else { step };
         }
+        max_bin = max_bin.max(bin_for_size(LARGE_MAX_OBJ_SIZE));
         assert!(max_bin < BIN_HUGE, "max regular bin {max_bin}");
         assert!(max_bin > 50);
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn build_bin_sizes_matches_exhaustive_scan() {
+        let fast = build_bin_sizes();
+        let mut naive = [0usize; BIN_COUNT];
+        for sz in 0..=LARGE_MAX_OBJ_SIZE {
+            let b = bin_for_size(sz);
+            if b < BIN_HUGE {
+                naive[b] = sz;
+            }
+        }
+        naive[0] = 0;
+        if naive[1] == 0 {
+            naive[1] = PTR_SIZE;
+        }
+        assert_eq!(fast, naive);
     }
 }

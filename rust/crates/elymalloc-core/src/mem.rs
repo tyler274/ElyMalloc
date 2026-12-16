@@ -10,37 +10,38 @@
 use core::ptr;
 
 /// Prefer a full ZMM store over SSE2 once the run is at least this long.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 const AVX512_MIN: usize = 64;
 
 /// Fill `p[0..n]` with `byte`. Used for debug fill, calloc, padding slack.
 ///
-/// Under Kani this is the AVX-512 then SSE2 lane twin, not `core::arch`
+/// Under Kani and Miri this is the AVX-512 then SSE2 lane twin, not `core::arch`
 /// (Kani `fill_sse2_lanes_eq_write_bytes`, `fill_avx512_lanes_eq_write_bytes`).
 #[inline]
 pub unsafe fn fill(p: *mut u8, byte: u8, n: usize) {
     if p.is_null() || n == 0 {
         return;
     }
-    #[cfg(kani)]
+    #[cfg(any(kani, miri))]
     {
         let off = fill_avx512_lanes(p, byte, n);
         fill_sse2_lanes(p.add(off), byte, n - off);
         return;
     }
-    #[cfg(all(target_arch = "x86_64", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
     if byte == 0 && n >= crate::hw::CLZERO_MIN_LEN && crate::hw::cpu_features().has_clzero() {
         crate::hw::clzero_zero_bytes(p, n);
         return;
     }
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
     fill_x86(p, byte, n);
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(kani)))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(any(kani, miri))))]
     fill_neon(p, byte, n);
     #[cfg(not(any(
         kani,
-        all(target_arch = "x86_64", target_feature = "sse2", not(kani)),
-        all(target_arch = "aarch64", target_feature = "neon", not(kani))
+        miri,
+        all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))),
+        all(target_arch = "aarch64", target_feature = "neon", not(any(kani, miri)))
     )))]
     if byte == 0 {
         crate::hw::zero_bytes_fast(p, n);
@@ -53,7 +54,7 @@ pub unsafe fn fill(p: *mut u8, byte: u8, n: usize) {
 ///
 /// Dispatches to CPUID-gated `CLZERO` (AMD Zen 5) or `ERMS`/`FSRM` `REP STOSB`
 /// on `x86_64` (pure integer, safe inside soft-float kernels/UEFI) and falls
-/// back to portable word-wise scalar zeroing elsewhere and under Kani.
+/// back to portable word-wise scalar zeroing elsewhere and under Kani/Miri.
 #[inline]
 pub unsafe fn zero_user(p: *mut u8, n: usize) {
     crate::hw::zero_bytes_fast(p, n);
@@ -62,21 +63,25 @@ pub unsafe fn zero_user(p: *mut u8, n: usize) {
 /// Non-overlapping copy (realloc).
 ///
 /// x86 production copies AVX-512 chunks then [`ptr::copy_nonoverlapping`] for
-/// the tail (not SSE2). The Kani twin matches that nest.
+/// the tail (not SSE2). The Kani/Miri twin matches that nest.
 #[inline]
 pub unsafe fn copy(dst: *mut u8, src: *const u8, n: usize) {
     if n == 0 || dst.is_null() || src.is_null() {
         return;
     }
-    #[cfg(kani)]
+    #[cfg(any(kani, miri))]
     {
         let off = copy_avx512_lanes(dst, src, n);
         ptr::copy_nonoverlapping(src.add(off), dst.add(off), n - off);
         return;
     }
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
     copy_x86(dst, src, n);
-    #[cfg(not(any(kani, all(target_arch = "x86_64", target_feature = "sse2", not(kani)))))]
+    #[cfg(not(any(
+        kani,
+        miri,
+        all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri)))
+    )))]
     ptr::copy_nonoverlapping(src, dst, n);
 }
 
@@ -89,25 +94,26 @@ pub unsafe fn eq_filled(p: *const u8, byte: u8, n: usize) -> bool {
     if p.is_null() {
         return false;
     }
-    #[cfg(kani)]
+    #[cfg(any(kani, miri))]
     {
         return match eq_filled_avx512_lanes(p, byte, n) {
             Ok(off) => eq_filled_sse2_lanes(p.add(off), byte, n - off),
             Err(()) => false,
         };
     }
-    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
     {
         return eq_filled_x86(p, byte, n);
     }
-    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(kani)))]
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(any(kani, miri))))]
     {
         return eq_filled_neon(p, byte, n);
     }
     #[cfg(not(any(
         kani,
-        all(target_arch = "x86_64", target_feature = "sse2", not(kani)),
-        all(target_arch = "aarch64", target_feature = "neon", not(kani))
+        miri,
+        all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))),
+        all(target_arch = "aarch64", target_feature = "neon", not(any(kani, miri)))
     )))]
     {
         for i in 0..n {
@@ -119,7 +125,7 @@ pub unsafe fn eq_filled(p: *const u8, byte: u8, n: usize) -> bool {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 #[inline]
 unsafe fn fill_x86(p: *mut u8, byte: u8, n: usize) {
     let mut off = 0;
@@ -129,7 +135,7 @@ unsafe fn fill_x86(p: *mut u8, byte: u8, n: usize) {
     fill_sse2(p.add(off), byte, n - off);
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 #[inline]
 unsafe fn copy_x86(dst: *mut u8, src: *const u8, n: usize) {
     let mut off = 0;
@@ -139,7 +145,7 @@ unsafe fn copy_x86(dst: *mut u8, src: *const u8, n: usize) {
     ptr::copy_nonoverlapping(src.add(off), dst.add(off), n - off);
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 #[inline]
 unsafe fn eq_filled_x86(p: *const u8, byte: u8, n: usize) -> bool {
     if n >= AVX512_MIN && has_avx512bw() {
@@ -152,7 +158,7 @@ unsafe fn eq_filled_x86(p: *const u8, byte: u8, n: usize) -> bool {
 }
 
 /// `AVX512F` + `AVX512BW` and OS XSAVE state for ZMM / opmask.
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 fn has_avx512bw() -> bool {
     #[cfg(all(target_feature = "avx512f", target_feature = "avx512bw"))]
     {
@@ -177,7 +183,7 @@ fn has_avx512bw() -> bool {
 #[cfg(all(
     target_arch = "x86_64",
     target_feature = "sse2",
-    not(kani),
+    not(any(kani, miri)),
     not(all(target_feature = "avx512f", target_feature = "avx512bw"))
 ))]
 unsafe fn detect_avx512bw() -> bool {
@@ -203,7 +209,7 @@ unsafe fn detect_avx512bw() -> bool {
     ebx & (AVX512F | AVX512BW) == AVX512F | AVX512BW
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 #[target_feature(enable = "avx512f,avx512bw")]
 unsafe fn fill_avx512(p: *mut u8, byte: u8, n: usize) -> usize {
     use core::arch::x86_64::{__m512i, _mm512_set1_epi8, _mm512_storeu_si512};
@@ -223,7 +229,7 @@ unsafe fn fill_avx512(p: *mut u8, byte: u8, n: usize) -> usize {
     i
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 #[target_feature(enable = "avx512f,avx512bw")]
 unsafe fn copy_avx512(dst: *mut u8, src: *const u8, n: usize) -> usize {
     use core::arch::x86_64::{__m512i, _mm512_loadu_si512, _mm512_storeu_si512};
@@ -247,7 +253,7 @@ unsafe fn copy_avx512(dst: *mut u8, src: *const u8, n: usize) -> usize {
     i
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 #[target_feature(enable = "avx512f,avx512bw")]
 unsafe fn eq_filled_avx512(p: *const u8, byte: u8, n: usize) -> Result<usize, ()> {
     use core::arch::x86_64::{
@@ -265,7 +271,7 @@ unsafe fn eq_filled_avx512(p: *const u8, byte: u8, n: usize) -> Result<usize, ()
     Ok(i)
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 unsafe fn fill_sse2(p: *mut u8, byte: u8, n: usize) {
     use core::arch::x86_64::{__m128i, _mm_set1_epi8, _mm_storeu_si128};
     let v = _mm_set1_epi8(byte as i8);
@@ -280,7 +286,7 @@ unsafe fn fill_sse2(p: *mut u8, byte: u8, n: usize) {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(kani)))]
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
 unsafe fn eq_filled_sse2(p: *const u8, byte: u8, n: usize) -> bool {
     use core::arch::x86_64::{
         __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8, _mm_set1_epi8,
@@ -304,7 +310,7 @@ unsafe fn eq_filled_sse2(p: *const u8, byte: u8, n: usize) -> bool {
     true
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(kani)))]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(any(kani, miri))))]
 unsafe fn fill_neon(p: *mut u8, byte: u8, n: usize) {
     use core::arch::aarch64::{vdupq_n_u8, vst1q_u8};
     let v = vdupq_n_u8(byte);
@@ -319,7 +325,7 @@ unsafe fn fill_neon(p: *mut u8, byte: u8, n: usize) {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(kani)))]
+#[cfg(all(target_arch = "aarch64", target_feature = "neon", not(any(kani, miri))))]
 unsafe fn eq_filled_neon(p: *const u8, byte: u8, n: usize) -> bool {
     use core::arch::aarch64::{vceqq_u8, vdupq_n_u8, vld1q_u8, vminvq_u8};
     let v = vdupq_n_u8(byte);
@@ -342,7 +348,7 @@ unsafe fn eq_filled_neon(p: *const u8, byte: u8, n: usize) -> bool {
 }
 
 /// SSE2 / NEON nest: 16-byte stride then byte tail. Always compiled for Kani + host compares.
-#[cfg_attr(not(any(test, kani)), allow(dead_code))]
+#[cfg_attr(not(any(test, kani, miri)), allow(dead_code))]
 #[inline]
 pub(crate) unsafe fn fill_sse2_lanes(p: *mut u8, byte: u8, n: usize) {
     let mut i = 0usize;
@@ -357,7 +363,7 @@ pub(crate) unsafe fn fill_sse2_lanes(p: *mut u8, byte: u8, n: usize) {
 }
 
 /// AVX-512 nest: 256-byte then 64-byte strides. Returns bytes stored.
-#[cfg_attr(not(any(test, kani)), allow(dead_code))]
+#[cfg_attr(not(any(test, kani, miri)), allow(dead_code))]
 #[inline]
 pub(crate) unsafe fn fill_avx512_lanes(p: *mut u8, byte: u8, n: usize) -> usize {
     let mut i = 0usize;
@@ -372,7 +378,7 @@ pub(crate) unsafe fn fill_avx512_lanes(p: *mut u8, byte: u8, n: usize) -> usize 
     i
 }
 
-#[cfg_attr(not(any(test, kani)), allow(dead_code))]
+#[cfg_attr(not(any(test, kani, miri)), allow(dead_code))]
 #[inline]
 pub(crate) unsafe fn copy_avx512_lanes(dst: *mut u8, src: *const u8, n: usize) -> usize {
     let mut i = 0usize;
@@ -387,7 +393,7 @@ pub(crate) unsafe fn copy_avx512_lanes(dst: *mut u8, src: *const u8, n: usize) -
     i
 }
 
-#[cfg_attr(not(any(test, kani)), allow(dead_code))]
+#[cfg_attr(not(any(test, kani, miri)), allow(dead_code))]
 #[inline]
 pub(crate) unsafe fn eq_filled_sse2_lanes(p: *const u8, byte: u8, n: usize) -> bool {
     let mut i = 0usize;
@@ -410,7 +416,7 @@ pub(crate) unsafe fn eq_filled_sse2_lanes(p: *const u8, byte: u8, n: usize) -> b
     true
 }
 
-#[cfg_attr(not(any(test, kani)), allow(dead_code))]
+#[cfg_attr(not(any(test, kani, miri)), allow(dead_code))]
 #[inline]
 pub(crate) unsafe fn eq_filled_avx512_lanes(p: *const u8, byte: u8, n: usize) -> Result<usize, ()> {
     let mut i = 0usize;

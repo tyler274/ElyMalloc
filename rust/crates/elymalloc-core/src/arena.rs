@@ -11,9 +11,12 @@
 use crate::layout;
 use crate::os;
 use crate::spin::SpinLock;
+use crate::sync::{
+    AtomicBool as QuotaAtomicBool, AtomicU64 as QuotaAtomicU64, AtomicUsize as QuotaAtomicUsize,
+};
 use crate::{align_up, SLICE_SIZE};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 
 pub const ARENA_MAGIC: u32 = 0x4D494152; // 'MIAR'
 pub const ARENA_MIN_SIZE: usize = 32 * 1024 * 1024;
@@ -88,25 +91,40 @@ pub struct ArenaStats {
 /// concurrent threads/CPUs without blocking or allocating.
 #[repr(C)]
 pub struct ArenaQuota {
-    max_bytes: AtomicUsize,
-    no_grow: AtomicBool,
-    live_bytes: AtomicUsize,
-    peak_bytes: AtomicUsize,
-    alloc_count: AtomicU64,
-    quota_rejections: AtomicU64,
+    max_bytes: QuotaAtomicUsize,
+    no_grow: QuotaAtomicBool,
+    live_bytes: QuotaAtomicUsize,
+    peak_bytes: QuotaAtomicUsize,
+    alloc_count: QuotaAtomicU64,
+    quota_rejections: QuotaAtomicU64,
 }
 
 impl ArenaQuota {
     /// Construct a new quota tracker for `config`.
+    #[cfg(not(all(test, loom)))]
     #[inline]
     pub const fn new(config: ArenaConfig) -> Self {
         Self {
-            max_bytes: AtomicUsize::new(config.max_bytes),
-            no_grow: AtomicBool::new(config.no_grow),
-            live_bytes: AtomicUsize::new(0),
-            peak_bytes: AtomicUsize::new(0),
-            alloc_count: AtomicU64::new(0),
-            quota_rejections: AtomicU64::new(0),
+            max_bytes: QuotaAtomicUsize::new(config.max_bytes),
+            no_grow: QuotaAtomicBool::new(config.no_grow),
+            live_bytes: QuotaAtomicUsize::new(0),
+            peak_bytes: QuotaAtomicUsize::new(0),
+            alloc_count: QuotaAtomicU64::new(0),
+            quota_rejections: QuotaAtomicU64::new(0),
+        }
+    }
+
+    /// Construct a new Loom-instrumented quota tracker for `config`.
+    #[cfg(all(test, loom))]
+    #[inline]
+    pub fn new(config: ArenaConfig) -> Self {
+        Self {
+            max_bytes: QuotaAtomicUsize::new(config.max_bytes),
+            no_grow: QuotaAtomicBool::new(config.no_grow),
+            live_bytes: QuotaAtomicUsize::new(0),
+            peak_bytes: QuotaAtomicUsize::new(0),
+            alloc_count: QuotaAtomicU64::new(0),
+            quota_rejections: QuotaAtomicU64::new(0),
         }
     }
 
@@ -156,11 +174,11 @@ impl ArenaQuota {
                 self.quota_rejections.fetch_add(1, Ordering::Relaxed);
                 return false;
             }
-            #[cfg(kani)]
+            #[cfg(any(kani, all(test, loom)))]
             let res =
                 self.live_bytes
                     .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(kani))]
+            #[cfg(not(any(kani, all(test, loom))))]
             let res = self.live_bytes.compare_exchange_weak(
                 cur,
                 next,
@@ -170,6 +188,22 @@ impl ArenaQuota {
             match res {
                 Ok(_) => {
                     self.alloc_count.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(all(test, loom))]
+                    {
+                        let mut p = self.peak_bytes.load(Ordering::Relaxed);
+                        while next > p {
+                            match self.peak_bytes.compare_exchange(
+                                p,
+                                next,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            ) {
+                                Ok(_) => break,
+                                Err(actual) => p = actual,
+                            }
+                        }
+                    }
+                    #[cfg(not(all(test, loom)))]
                     self.peak_bytes.fetch_max(next, Ordering::AcqRel);
                     return true;
                 }
@@ -187,11 +221,11 @@ impl ArenaQuota {
         let mut cur = self.live_bytes.load(Ordering::Relaxed);
         loop {
             let next = cur.saturating_sub(bytes);
-            #[cfg(kani)]
+            #[cfg(any(kani, all(test, loom)))]
             let res =
                 self.live_bytes
                     .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(kani))]
+            #[cfg(not(any(kani, all(test, loom))))]
             let res = self.live_bytes.compare_exchange_weak(
                 cur,
                 next,
@@ -214,11 +248,11 @@ impl ArenaQuota {
         let mut cur = self.alloc_count.load(Ordering::Relaxed);
         loop {
             let next = cur.saturating_sub(1);
-            #[cfg(kani)]
+            #[cfg(any(kani, all(test, loom)))]
             let res =
                 self.alloc_count
                     .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(kani))]
+            #[cfg(not(any(kani, all(test, loom))))]
             let res = self.alloc_count.compare_exchange_weak(
                 cur,
                 next,
@@ -276,11 +310,11 @@ impl ArenaQuota {
             if next == cur {
                 return 0;
             }
-            #[cfg(kani)]
+            #[cfg(any(kani, all(test, loom)))]
             let res =
                 self.live_bytes
                     .compare_exchange(cur, next, Ordering::AcqRel, Ordering::Acquire);
-            #[cfg(not(kani))]
+            #[cfg(not(any(kani, all(test, loom))))]
             let res = self.live_bytes.compare_exchange_weak(
                 cur,
                 next,
@@ -358,6 +392,8 @@ unsafe fn meta_alloc() -> *mut Arena {
 
 #[inline]
 pub fn is_valid(a: *const Arena) -> bool {
+    // SAFETY: Caller passes a null or valid `Arena` metadata pointer; we check
+    // non-null before reading the `magic` tag.
     !a.is_null() && unsafe { (*a).magic == ARENA_MAGIC }
 }
 
@@ -616,6 +652,7 @@ pub fn contains(arena: *const Arena, p: *const u8) -> bool {
     if !is_valid(arena) || p.is_null() {
         return false;
     }
+    // SAFETY: `is_valid(arena)` confirmed `arena` is non-null with `ARENA_MAGIC`.
     unsafe {
         let b = crate::ptrx::addr((*arena).base);
         layout::in_range(b, (*arena).size, crate::ptrx::addr(p))
@@ -626,12 +663,14 @@ pub fn contains(arena: *const Arena, p: *const u8) -> bool {
 pub fn area(arena: *const Arena, size_out: *mut usize) -> *mut u8 {
     if !is_valid(arena) {
         if !size_out.is_null() {
+            // SAFETY: Caller provided a non-null `size_out` out-parameter.
             unsafe {
                 *size_out = 0;
             }
         }
         return ptr::null_mut();
     }
+    // SAFETY: `is_valid(arena)` confirmed `arena` is valid; `size_out` is checked non-null.
     unsafe {
         if !size_out.is_null() {
             *size_out = (*arena).size;
@@ -784,6 +823,7 @@ pub fn fork_lock() {
 }
 
 pub fn force_unlock() {
+    // SAFETY: Only invoked from the single-threaded post-`fork` child handler.
     unsafe {
         LOCK.force_unlock();
     }

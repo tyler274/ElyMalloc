@@ -95,6 +95,7 @@ mod tests {
         assert!(p.inv());
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn page_create_pop_padding_destroy_fixed() {
         crate::page_map::init();

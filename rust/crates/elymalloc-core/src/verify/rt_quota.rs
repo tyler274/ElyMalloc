@@ -23,7 +23,7 @@ struct DeterministicSlabModel {
 }
 
 impl DeterministicSlabModel {
-    const fn new(max_bytes: usize, block_size: usize, capacity: u16) -> Self {
+    fn new(max_bytes: usize, block_size: usize, capacity: u16) -> Self {
         Self {
             quota: ArenaQuota::new(ArenaConfig::hard_rt(max_bytes)),
             block_size,

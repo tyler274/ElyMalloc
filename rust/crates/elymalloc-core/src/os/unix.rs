@@ -227,7 +227,14 @@ pub(super) unsafe fn commit(p: *mut u8, size: usize) -> bool {
 }
 
 pub(super) fn is_elevated() -> bool {
-    unsafe { libc::geteuid() != libc::getuid() || libc::getegid() != libc::getgid() }
+    #[cfg(miri)]
+    {
+        false
+    }
+    #[cfg(not(miri))]
+    unsafe {
+        libc::geteuid() != libc::getuid() || libc::getegid() != libc::getgid()
+    }
 }
 
 pub(super) unsafe fn with_env(key_nul: &[u8], f: impl FnOnce(&[u8])) {
