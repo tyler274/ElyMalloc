@@ -149,6 +149,13 @@ impl ArenaQuota {
         self.no_grow.load(Ordering::Acquire)
     }
 
+    /// Update `max_bytes` and `no_grow` policy atomically.
+    #[inline]
+    pub fn configure(&self, config: ArenaConfig) {
+        self.max_bytes.store(config.max_bytes, Ordering::Release);
+        self.no_grow.store(config.no_grow, Ordering::Release);
+    }
+
     /// Update `no_grow` policy (e.g. arming `no_grow = true` after init-time prewarm).
     #[inline]
     pub fn set_no_grow(&self, no_grow: bool) {
@@ -215,8 +222,18 @@ impl ArenaQuota {
     /// Credit back `bytes` when an allocation is freed or rolled back.
     #[inline]
     pub fn release(&self, bytes: usize) {
+        let _ = self.release_checked(bytes);
+    }
+
+    /// Credit back up to `bytes` from `live_bytes` and return the exact number
+    /// of bytes actually subtracted (`cur - next`).
+    ///
+    /// Returning the exact delta prevents double-crediting a parent/global
+    /// budget when `release` races with `reset_live_bytes`.
+    #[inline]
+    pub fn release_checked(&self, bytes: usize) -> usize {
         if bytes == 0 {
-            return;
+            return 0;
         }
         let mut cur = self.live_bytes.load(Ordering::Relaxed);
         loop {
@@ -233,7 +250,7 @@ impl ArenaQuota {
                 Ordering::Acquire,
             );
             match res {
-                Ok(_) => return,
+                Ok(_) => return cur - next,
                 Err(actual) => cur = actual,
             }
         }

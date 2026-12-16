@@ -5,6 +5,7 @@
 use crate::arena::{ArenaConfig, ArenaQuota};
 use crate::bin;
 use crate::page;
+use crate::partition::PartitionRegistry;
 use crate::PADDING_SIZE;
 
 /// Bounded model of a pre-warmed hard-RT slab partition governed by
@@ -185,6 +186,64 @@ mod tests {
         assert_eq!(before.peak_bytes, 512);
         assert_eq!(q.stats(), crate::arena::ArenaStats::default());
         assert!(q.try_charge(512));
+    }
+
+    #[test]
+    fn partition_registry_global_budget_and_isolation_fixed() {
+        let reg = PartitionRegistry::<3>::new(512);
+        let p0 = reg.register(ArenaConfig::hard_rt(384)).unwrap();
+        let p1 = reg.register(ArenaConfig::hard_rt(384)).unwrap();
+        let p2 = reg.register(ArenaConfig::partition(256)).unwrap();
+
+        assert!(reg.try_charge(p0, 256));
+        assert!(reg.try_charge(p1, 192));
+        // 256 + 192 = 448 <= 512; charging 128 on p2 would exceed 512 global cap.
+        assert!(!reg.try_charge(p2, 128));
+        assert!(reg.try_charge(p2, 64));
+
+        let snap = reg.all_partition_stats();
+        let sum = snap.partitions[0].stats.live_bytes
+            + snap.partitions[1].stats.live_bytes
+            + snap.partitions[2].stats.live_bytes;
+        assert_eq!(sum, snap.global.live_bytes);
+        assert_eq!(sum, 512);
+
+        // Restarting p0 reclaims only p0's 256B; p1 and p2 remain isolated.
+        let prev0 = reg.restart_partition(p0, false).unwrap();
+        assert_eq!(prev0.live_bytes, 256);
+        let snap2 = reg.all_partition_stats();
+        assert_eq!(snap2.partitions[0].stats.live_bytes, 0);
+        assert_eq!(snap2.partitions[1].stats.live_bytes, 192);
+        assert_eq!(snap2.partitions[2].stats.live_bytes, 64);
+        assert_eq!(snap2.global.live_bytes, 256);
+    }
+
+    #[test]
+    fn partition_registry_restart_all_o1_accounting_fixed() {
+        let reg = PartitionRegistry::<3>::new(1024);
+        let p0 = reg.register(ArenaConfig::hard_rt(512)).unwrap();
+        let p1 = reg.register(ArenaConfig::hard_rt(512)).unwrap();
+
+        assert!(reg.try_charge(p0, 300));
+        assert!(reg.try_charge(p1, 400));
+        assert_eq!(reg.global_stats().live_bytes, 700);
+
+        let reclaimed = reg.restart_all(false);
+        assert_eq!(reclaimed, 700);
+        let snap = reg.all_partition_stats();
+        assert_eq!(snap.global.live_bytes, 0);
+        assert_eq!(snap.global.peak_bytes, 700);
+        assert_eq!(snap.partitions[0].stats.live_bytes, 0);
+        assert_eq!(snap.partitions[1].stats.live_bytes, 0);
+
+        // Cold restart clears telemetry and leaves full 1024B available.
+        assert!(reg.try_charge(p0, 512));
+        assert!(reg.try_charge(p1, 512));
+        assert_eq!(reg.restart_all(true), 1024);
+        let snap_cold = reg.all_partition_stats();
+        assert_eq!(snap_cold.global.live_bytes, 0);
+        assert_eq!(snap_cold.global.peak_bytes, 0);
+        assert_eq!(snap_cold.global.alloc_count, 0);
     }
 }
 
@@ -371,5 +430,97 @@ mod kani_proofs {
         assert_eq!(cold.quota_rejections, 0);
         assert!(q.try_charge(max_bytes));
         assert_eq!(q.stats().live_bytes, max_bytes);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(6)]
+    fn rt_partition_registry_global_budget_and_isolation() {
+        let global_max: usize = kani::any();
+        let max_0: usize = kani::any();
+        let max_1: usize = kani::any();
+        let max_2: usize = kani::any();
+
+        let reg = PartitionRegistry::<3>::new(global_max);
+        let p0 = reg.register(ArenaConfig::hard_rt(max_0)).unwrap();
+        let p1 = reg.register(ArenaConfig::hard_rt(max_1)).unwrap();
+        let p2 = reg.register(ArenaConfig::partition(max_2)).unwrap();
+
+        let mut step = 0u8;
+        while step < 4 {
+            let slot_sel: u8 = kani::any();
+            let op_sel: u8 = kani::any();
+            let bytes: usize = kani::any();
+            let pid = match slot_sel % 3 {
+                0 => p0,
+                1 => p1,
+                _ => p2,
+            };
+            match op_sel % 3 {
+                0 => {
+                    let _ = reg.try_charge(pid, bytes);
+                }
+                1 => reg.release(pid, bytes),
+                _ => {
+                    let _ = reg.restart_partition(pid, false);
+                }
+            }
+            let snap = reg.all_partition_stats();
+            let s0 = snap.partitions[0].stats.live_bytes;
+            let s1 = snap.partitions[1].stats.live_bytes;
+            let s2 = snap.partitions[2].stats.live_bytes;
+            assert!(s0 <= max_0);
+            assert!(s1 <= max_1);
+            assert!(s2 <= max_2);
+            assert_eq!(s0 + s1 + s2, snap.global.live_bytes);
+            assert!(snap.global.live_bytes <= global_max);
+            step += 1;
+        }
+
+        // Restarting p0 must not leak or alter p1/p2 live_bytes.
+        let p1_before = reg.partition_stats(p1).unwrap().stats.live_bytes;
+        let p2_before = reg.partition_stats(p2).unwrap().stats.live_bytes;
+        let _ = reg.restart_partition(p0, false);
+        assert_eq!(reg.partition_stats(p0).unwrap().stats.live_bytes, 0);
+        assert_eq!(reg.partition_stats(p1).unwrap().stats.live_bytes, p1_before);
+        assert_eq!(reg.partition_stats(p2).unwrap().stats.live_bytes, p2_before);
+        assert_eq!(reg.global_stats().live_bytes, p1_before + p2_before);
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn rt_partition_registry_restart_all_o1_accounting() {
+        let global_max: usize = kani::any();
+        let max_0: usize = kani::any();
+        let max_1: usize = kani::any();
+        let b0: usize = kani::any();
+        let b1: usize = kani::any();
+
+        let reg = PartitionRegistry::<2>::new(global_max);
+        let p0 = reg.register(ArenaConfig::hard_rt(max_0)).unwrap();
+        let p1 = reg.register(ArenaConfig::hard_rt(max_1)).unwrap();
+
+        let _ = reg.try_charge(p0, b0);
+        let _ = reg.try_charge(p1, b1);
+
+        let pre = reg.all_partition_stats();
+        let expected_reclaimed = pre.global.live_bytes;
+        assert_eq!(
+            pre.partitions[0].stats.live_bytes + pre.partitions[1].stats.live_bytes,
+            expected_reclaimed
+        );
+
+        let reclaimed = reg.restart_all(false);
+        assert_eq!(reclaimed, expected_reclaimed);
+        let warm = reg.all_partition_stats();
+        assert_eq!(warm.global.live_bytes, 0);
+        assert_eq!(warm.partitions[0].stats.live_bytes, 0);
+        assert_eq!(warm.partitions[1].stats.live_bytes, 0);
+        assert_eq!(warm.global.peak_bytes, pre.global.peak_bytes);
+
+        let _ = reg.restart_all(true);
+        let cold = reg.all_partition_stats();
+        assert_eq!(cold.global.live_bytes, 0);
+        assert_eq!(cold.global.peak_bytes, 0);
+        assert_eq!(cold.global.alloc_count, 0);
     }
 }

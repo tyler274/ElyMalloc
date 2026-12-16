@@ -20,6 +20,7 @@ use crate::global::ElyMalloc;
 use crate::heap::{self, Heap};
 use crate::page;
 use crate::page_map;
+use crate::partition::{PartitionId, PartitionRegistry, DEFAULT_MAX_PARTITIONS};
 use core::alloc::Layout;
 use core::mem::ManuallyDrop;
 use core::num::NonZeroUsize;
@@ -1006,6 +1007,320 @@ unsafe impl Allocator for ArenaAlloc {
     }
 }
 
+/// Partition-scoped [`ArenaAlloc`] registered in a shared [`PartitionRegistry`],
+/// enforcing both its per-partition [`ArenaQuota`] and the registry's hard
+/// global memory cap (`RT-M3b` / `RT-M5`).
+///
+/// Preserves all always-on `MI_SECURE` mitigations (exact requested slice
+/// length, `{canary, delta}` trailers, guard pages) and implements
+/// `core::alloc::Allocator` with `--features allocator-api`.
+pub struct PartitionedArena<'a, const N: usize = DEFAULT_MAX_PARTITIONS> {
+    alloc: ArenaAlloc,
+    registry: &'a PartitionRegistry<N>,
+    id: PartitionId,
+}
+
+impl<'a, const N: usize> PartitionedArena<'a, N> {
+    /// Register an existing [`ArenaAlloc`] in `registry` using its active
+    /// [`ArenaConfig`]. Returns `None` if all `N` registry slots are occupied.
+    pub fn new(alloc: ArenaAlloc, registry: &'a PartitionRegistry<N>) -> Option<Self> {
+        let id = registry.register(alloc.config())?;
+        Some(Self {
+            alloc,
+            registry,
+            id,
+        })
+    }
+
+    /// Reserve an exclusive OS-backed arena with `config` and register it in
+    /// `registry`.
+    pub fn reserve_with_config(
+        size: usize,
+        committed: bool,
+        large_pages: bool,
+        config: ArenaConfig,
+        registry: &'a PartitionRegistry<N>,
+    ) -> Option<Self> {
+        let alloc = ArenaAlloc::reserve_with_config(size, committed, large_pages, config)?;
+        Self::new(alloc, registry)
+    }
+
+    /// Assigned [`PartitionId`] in the parent [`PartitionRegistry`].
+    #[inline]
+    pub const fn id(&self) -> PartitionId {
+        self.id
+    }
+
+    /// Underlying [`ArenaAlloc`] handle.
+    #[inline]
+    pub const fn arena(&self) -> &ArenaAlloc {
+        &self.alloc
+    }
+
+    /// Parent [`PartitionRegistry`].
+    #[inline]
+    pub const fn registry(&self) -> &'a PartitionRegistry<N> {
+        self.registry
+    }
+
+    #[inline]
+    fn quota_charge_bytes(layout: Layout) -> usize {
+        if layout.size() == 0 {
+            0
+        } else {
+            ArenaAlloc::charged_size(layout).unwrap_or(layout.size())
+        }
+    }
+
+    /// Pre-warm pinned slab pages for `block_sizes`.
+    #[inline]
+    pub fn prewarm_slabs(&self, block_sizes: &[usize]) -> usize {
+        self.alloc.prewarm_slabs(block_sizes)
+    }
+
+    /// Pre-warm `pages` pinned slab pages for `layout`.
+    #[inline]
+    pub fn prewarm_slab_for_layout(&self, layout: Layout, pages: usize) -> usize {
+        self.alloc.prewarm_slab_for_layout(layout, pages)
+    }
+
+    /// Deterministic O(1) allocation enforcing both global and per-partition
+    /// quotas before touching the pre-warmed slab.
+    #[inline]
+    pub fn try_alloc_deterministic(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let bytes = Self::quota_charge_bytes(layout);
+        if bytes > 0 && !self.registry.try_charge(self.id, bytes) {
+            return None;
+        }
+        match self.alloc.try_alloc_deterministic(layout) {
+            Some(ptr) => Some(ptr),
+            None => {
+                if bytes > 0 {
+                    self.registry.rollback_charge(self.id, bytes, false);
+                }
+                None
+            }
+        }
+    }
+
+    /// Deterministic O(1) zeroed allocation enforcing both global and
+    /// per-partition quotas.
+    #[inline]
+    pub fn try_alloc_deterministic_zeroed(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let bytes = Self::quota_charge_bytes(layout);
+        if bytes > 0 && !self.registry.try_charge(self.id, bytes) {
+            return None;
+        }
+        match self.alloc.try_alloc_deterministic_zeroed(layout) {
+            Some(ptr) => Some(ptr),
+            None => {
+                if bytes > 0 {
+                    self.registry.rollback_charge(self.id, bytes, false);
+                }
+                None
+            }
+        }
+    }
+
+    /// Non-blocking O(1) local deallocation crediting both the underlying arena
+    /// and the [`PartitionRegistry`].
+    ///
+    /// # Safety
+    /// `ptr` must have been allocated from this [`PartitionedArena`] with
+    /// `layout`.
+    #[inline]
+    pub unsafe fn deallocate_deterministic(&self, ptr: NonNull<u8>, layout: Layout) -> bool {
+        let bytes = Self::quota_charge_bytes(layout);
+        // SAFETY: Caller guarantees `ptr` was allocated from `self.alloc` with `layout`.
+        let freed = unsafe { self.alloc.deallocate_deterministic(ptr, layout) };
+        if freed && bytes > 0 {
+            self.registry.release(self.id, bytes);
+        }
+        freed
+    }
+
+    /// Raw allocation enforcing both global and per-partition quotas.
+    #[inline]
+    pub fn allocate_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let bytes = Self::quota_charge_bytes(layout);
+        if bytes > 0 && !self.registry.try_charge(self.id, bytes) {
+            return None;
+        }
+        match self.alloc.allocate_raw(layout) {
+            Some(ptr) => Some(ptr),
+            None => {
+                if bytes > 0 {
+                    self.registry.rollback_charge(self.id, bytes, false);
+                }
+                None
+            }
+        }
+    }
+
+    /// Raw zeroed allocation enforcing both global and per-partition quotas.
+    #[inline]
+    pub fn allocate_zeroed_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        let bytes = Self::quota_charge_bytes(layout);
+        if bytes > 0 && !self.registry.try_charge(self.id, bytes) {
+            return None;
+        }
+        match self.alloc.allocate_zeroed_raw(layout) {
+            Some(ptr) => Some(ptr),
+            None => {
+                if bytes > 0 {
+                    self.registry.rollback_charge(self.id, bytes, false);
+                }
+                None
+            }
+        }
+    }
+
+    /// Raw deallocation crediting both the underlying arena and the
+    /// [`PartitionRegistry`].
+    ///
+    /// # Safety
+    /// `ptr` must have been allocated from this [`PartitionedArena`] with
+    /// `layout`.
+    #[inline]
+    pub unsafe fn deallocate_raw(&self, ptr: NonNull<u8>, layout: Layout) {
+        let bytes = Self::quota_charge_bytes(layout);
+        // SAFETY: Caller guarantees `ptr` was allocated from `self.alloc` with `layout`.
+        unsafe { self.alloc.deallocate_raw(ptr, layout) };
+        if bytes > 0 {
+            self.registry.release(self.id, bytes);
+        }
+    }
+
+    /// Warm or cold restart of this partition, resetting its heap/arena and
+    /// crediting its live bytes back to the [`PartitionRegistry`] in O(1).
+    ///
+    /// # Safety
+    /// All prior allocations from this partition must be dead and never
+    /// dereferenced afterwards.
+    pub unsafe fn restart_partition(&self, reset_telemetry: bool) -> ArenaStats {
+        // SAFETY: Caller guarantees all prior allocations from `self.alloc` are dead.
+        let arena_prev = unsafe { self.alloc.restart_partition(reset_telemetry) };
+        self.registry
+            .restart_partition(self.id, reset_telemetry)
+            .unwrap_or(arena_prev)
+    }
+}
+
+impl<const N: usize> Drop for PartitionedArena<'_, N> {
+    fn drop(&mut self) {
+        let _ = self.registry.unregister(self.id);
+    }
+}
+
+#[cfg(feature = "allocator-api")]
+unsafe impl<const N: usize> Allocator for PartitionedArena<'_, N> {
+    #[inline]
+    fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    fn allocate_zeroed(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+        self.allocate_zeroed_raw(layout).ok_or(AllocError)
+    }
+
+    #[inline]
+    unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
+        // SAFETY: Caller upholds `Allocator::deallocate` contract for `self`.
+        unsafe { self.deallocate_raw(ptr, layout) };
+    }
+
+    #[inline]
+    unsafe fn grow(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        let old_b = Self::quota_charge_bytes(old_layout);
+        let new_b = Self::quota_charge_bytes(new_layout);
+        let extra = new_b.saturating_sub(old_b);
+        if extra > 0 && !self.registry.try_charge(self.id, extra) {
+            return Err(AllocError);
+        }
+        // SAFETY: Caller upholds `Allocator::grow` contract for `self.alloc`.
+        match unsafe { self.alloc.grow_raw(ptr, old_layout, new_layout) } {
+            Some(p) => {
+                if old_b > new_b {
+                    self.registry.release(self.id, old_b - new_b);
+                }
+                Ok(p)
+            }
+            None => {
+                if extra > 0 {
+                    self.registry.rollback_charge(self.id, extra, false);
+                }
+                Err(AllocError)
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn grow_zeroed(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        let old_b = Self::quota_charge_bytes(old_layout);
+        let new_b = Self::quota_charge_bytes(new_layout);
+        let extra = new_b.saturating_sub(old_b);
+        if extra > 0 && !self.registry.try_charge(self.id, extra) {
+            return Err(AllocError);
+        }
+        // SAFETY: Caller upholds `Allocator::grow_zeroed` contract for `self.alloc`.
+        match unsafe { self.alloc.grow_zeroed_raw(ptr, old_layout, new_layout) } {
+            Some(p) => {
+                if old_b > new_b {
+                    self.registry.release(self.id, old_b - new_b);
+                }
+                Ok(p)
+            }
+            None => {
+                if extra > 0 {
+                    self.registry.rollback_charge(self.id, extra, false);
+                }
+                Err(AllocError)
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn shrink(
+        &self,
+        ptr: NonNull<u8>,
+        old_layout: Layout,
+        new_layout: Layout,
+    ) -> Result<NonNull<[u8]>, AllocError> {
+        let old_b = Self::quota_charge_bytes(old_layout);
+        let new_b = Self::quota_charge_bytes(new_layout);
+        let extra = new_b.saturating_sub(old_b);
+        if extra > 0 && !self.registry.try_charge(self.id, extra) {
+            return Err(AllocError);
+        }
+        // SAFETY: Caller upholds `Allocator::shrink` contract for `self.alloc`.
+        match unsafe { self.alloc.shrink_raw(ptr, old_layout, new_layout) } {
+            Some(p) => {
+                if old_b > new_b {
+                    self.registry.release(self.id, old_b - new_b);
+                }
+                Ok(p)
+            }
+            None => {
+                if extra > 0 {
+                    self.registry.rollback_charge(self.id, extra, false);
+                }
+                Err(AllocError)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1545,5 +1860,83 @@ mod tests {
         assert_eq!(rt.stats().live_bytes, 0);
         assert_eq!(rt.backend_slice_bytes(), slices_before);
         unsafe { rt.destroy() };
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn partitioned_arena_enforces_global_cap_and_restart() {
+        let reg = PartitionRegistry::<4>::new(256);
+        let p0 = PartitionedArena::reserve_with_config(
+            256 * 1024,
+            true,
+            false,
+            ArenaConfig::hard_rt(192),
+            &reg,
+        )
+        .expect("partition 0");
+        let p1 = PartitionedArena::reserve_with_config(
+            256 * 1024,
+            true,
+            false,
+            ArenaConfig::hard_rt(192),
+            &reg,
+        )
+        .expect("partition 1");
+        assert_eq!(p0.prewarm_slabs(&[64]), 1);
+        assert_eq!(p1.prewarm_slabs(&[64]), 1);
+
+        let l = Layout::from_size_align(64, 16).unwrap();
+        let blk0 = p0.try_alloc_deterministic(l).expect("p0 blk0");
+        assert_eq!(blk0.len(), 64);
+        let blk1 = p1.try_alloc_deterministic(l).expect("p1 blk1");
+        assert_eq!(blk1.len(), 64);
+
+        let snap = reg.all_partition_stats();
+        assert_eq!(snap.active_partitions, 2);
+        assert!(snap.global.live_bytes <= 256);
+        assert_eq!(
+            snap.global.live_bytes,
+            snap.partitions[p0.id().index()].stats.live_bytes
+                + snap.partitions[p1.id().index()].stats.live_bytes
+        );
+
+        let prev0 = unsafe { p0.restart_partition(false) };
+        assert!(prev0.live_bytes > 0);
+        assert_eq!(reg.partition_stats(p0.id()).unwrap().stats.live_bytes, 0);
+        assert_eq!(
+            reg.global_stats().live_bytes,
+            reg.partition_stats(p1.id()).unwrap().stats.live_bytes
+        );
+    }
+
+    #[cfg(feature = "allocator-api")]
+    #[cfg(not(miri))]
+    #[test]
+    fn partitioned_arena_allocator_api_box_vec() {
+        extern crate alloc;
+        use alloc::boxed::Box;
+        use alloc::vec::Vec;
+
+        let reg = PartitionRegistry::<4>::new(1024);
+        let p0 = PartitionedArena::reserve_with_config(
+            256 * 1024,
+            true,
+            false,
+            ArenaConfig::hard_rt(1024),
+            &reg,
+        )
+        .expect("partition 0");
+        assert_eq!(p0.prewarm_slabs(&[64, 128, 256]), 3);
+
+        let b = Box::new_in([0x5Au8; 64], &p0);
+        assert_eq!(b[0], 0x5A);
+        let mut v: Vec<u8, &PartitionedArena<'_, 4>> = Vec::new_in(&p0);
+        v.try_reserve(128).expect("within global 1024B cap");
+        v.extend_from_slice(&[0xCC; 128]);
+        assert!(v.try_reserve(2048).is_err());
+
+        drop(v);
+        drop(b);
+        assert_eq!(reg.global_stats().live_bytes, 0);
     }
 }
