@@ -12,6 +12,7 @@ extern crate std;
 
 use crate::arena::{ArenaConfig, ArenaQuota};
 use crate::page::{self, Block, Page, PAGE_MAGIC};
+use crate::partition::PartitionRegistry;
 use crate::spin::LoomSpinLock;
 use crate::sync::AtomicPtr;
 use core::ptr;
@@ -504,5 +505,120 @@ fn loom_cross_thread_remote_free_pop_one_deterministic_and_quota() {
             "pop_thread_free_one + collect lost or duplicated block"
         );
         assert_eq!(quota.stats().live_bytes, 0);
+    });
+}
+
+#[test]
+fn loom_partition_registry_concurrent_contention_global_cap() {
+    loom::model(|| {
+        let reg = Arc::new(PartitionRegistry::<2>::new(128));
+        let p0 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        let p1 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+
+        let r1 = Arc::clone(&reg);
+        let t1 = thread::spawn(move || {
+            let ok1 = r1.try_charge(p0, 64);
+            let ok2 = r1.try_charge(p0, 64);
+            if ok1 {
+                r1.release(p0, 64);
+            }
+            (ok1, ok2)
+        });
+
+        let r2 = Arc::clone(&reg);
+        let t2 = thread::spawn(move || {
+            let ok1 = r2.try_charge(p1, 64);
+            let ok2 = r2.try_charge(p1, 64);
+            (ok1, ok2)
+        });
+
+        let _ = t1.join().unwrap();
+        let _ = t2.join().unwrap();
+
+        let snap = reg.all_partition_stats();
+        let s0 = snap.partitions[p0.index()].stats.live_bytes;
+        let s1 = snap.partitions[p1.index()].stats.live_bytes;
+        assert!(s0 <= 128);
+        assert!(s1 <= 128);
+        assert_eq!(s0 + s1, snap.global.live_bytes);
+        assert!(snap.global.live_bytes <= 128);
+    });
+}
+
+#[test]
+fn loom_partition_registry_concurrent_restart_partition_and_release() {
+    loom::model(|| {
+        let reg = Arc::new(PartitionRegistry::<2>::new(128));
+        let p0 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        let p1 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        assert!(reg.try_charge(p0, 64));
+        assert!(reg.try_charge(p1, 64));
+
+        let r1 = Arc::clone(&reg);
+        let t1 = thread::spawn(move || {
+            r1.release(p0, 64);
+        });
+
+        let r2 = Arc::clone(&reg);
+        let t2 = thread::spawn(move || {
+            let _ = r2.restart_partition(p0, false);
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let snap = reg.all_partition_stats();
+        assert_eq!(snap.partitions[p0.index()].stats.live_bytes, 0);
+        assert_eq!(snap.partitions[p1.index()].stats.live_bytes, 64);
+        assert_eq!(snap.global.live_bytes, 64);
+    });
+}
+
+#[test]
+fn loom_partition_registry_concurrent_try_alloc_deterministic_and_restart() {
+    loom::model(|| {
+        let harness = Arc::new(LoomPageHarness::new());
+        let reg = Arc::new(PartitionRegistry::<2>::new(128));
+        let p0 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+        let p1 = reg.register(ArenaConfig::hard_rt(128)).unwrap();
+
+        let b0 = SendPtr(harness.block_ptr(0));
+        // Seed `thread_free` with one block for deterministic pop.
+        // SAFETY: `b0` is uniquely owned and `harness.page()` is freshly initialized.
+        unsafe {
+            page::push_thread_free(harness.page(), b0.0);
+        }
+
+        let r1 = Arc::clone(&reg);
+        let h1 = Arc::clone(&harness);
+        let t1 = thread::spawn(move || {
+            if r1.try_charge(p0, 64) {
+                // SAFETY: Sole consumer of `thread_free` in this test.
+                let blk = unsafe { page::pop_thread_free_one(h1.page()) };
+                if blk.is_null() {
+                    r1.rollback_charge(p0, 64, false);
+                } else {
+                    // SAFETY: `blk` was just popped exclusively from `h1.page()`.
+                    unsafe {
+                        page::push_thread_free(h1.page(), blk);
+                    }
+                    r1.release(p0, 64);
+                }
+            }
+        });
+
+        let r2 = Arc::clone(&reg);
+        let t2 = thread::spawn(move || {
+            let _ = r2.try_charge(p1, 64);
+            let _ = r2.restart_partition(p1, false);
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let snap = reg.all_partition_stats();
+        assert_eq!(snap.partitions[p0.index()].stats.live_bytes, 0);
+        assert_eq!(snap.partitions[p1.index()].stats.live_bytes, 0);
+        assert_eq!(snap.global.live_bytes, 0);
     });
 }

@@ -102,6 +102,7 @@ pub mod options;
 mod os;
 mod page;
 mod page_map;
+pub mod partition;
 mod profile;
 mod ptrx;
 mod quarantine;
@@ -243,7 +244,7 @@ pub use alloc::{
     strndup, ufree, umalloc, urealloc, urealloc_aligned, usable_size, uzalloc, valloc,
     wmalloc_small, wzalloc_small, VERSION,
 };
-pub use allocator::{ArenaAlloc, HeapAlloc};
+pub use allocator::{ArenaAlloc, HeapAlloc, PartitionedArena};
 pub use arena::{self as mi_arena, Arena, ArenaConfig, ArenaQuota, ArenaStats};
 pub use global::ElyMalloc;
 pub use heap::{
@@ -261,6 +262,9 @@ pub use heap::{
 pub use hooks::error as report_error;
 pub use options as mi_options;
 pub use os::ENOSYS;
+pub use partition::{
+    PartitionId, PartitionRegistry, PartitionStats, RegistrySnapshot, DEFAULT_MAX_PARTITIONS,
+};
 
 /// Public `no_std` platform and backing-memory traits, freestanding hooks, and
 /// static page pool for custom OS / UEFI / bare-metal kernel integrations.

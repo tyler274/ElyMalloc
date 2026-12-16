@@ -26,6 +26,7 @@ $root =~ s{/$}{};
 
 my %pure_safe = map { $_ => 1 } qw(
     layout.rs
+    partition.rs
     ptrx.rs
     sync.rs
     verify/rt_quota.rs
