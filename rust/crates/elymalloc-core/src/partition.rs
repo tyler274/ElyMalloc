@@ -304,9 +304,7 @@ impl<const N: usize> PartitionRegistry<N> {
             return;
         }
         let actual = slot.quota.rollback_charge_checked(bytes, count_rejection);
-        if actual > 0 {
-            self.global.rollback_charge(actual, false);
-        }
+        self.global.rollback_charge(actual, false);
     }
 
     /// Access the underlying [`ArenaQuota`] of an active partition slot.

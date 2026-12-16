@@ -250,6 +250,10 @@ mod tests {
     fn partition_registry_generation_gating_and_rollback_symmetry_fixed() {
         let reg = PartitionRegistry::<1>::new(512);
         let p0_gen1 = reg.register(ArenaConfig::hard_rt(256)).unwrap();
+        assert!(reg.try_charge(p0_gen1, 0));
+        reg.rollback_charge(p0_gen1, 0, true);
+        assert_eq!(reg.partition_stats(p0_gen1).unwrap().stats.alloc_count, 0);
+        assert_eq!(reg.global_stats().alloc_count, 0);
         assert!(reg.try_charge(p0_gen1, 64));
         reg.rollback_charge(p0_gen1, 64, true);
         assert_eq!(reg.partition_stats(p0_gen1).unwrap().stats.alloc_count, 0);
