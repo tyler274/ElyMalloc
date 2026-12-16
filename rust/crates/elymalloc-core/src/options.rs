@@ -36,7 +36,7 @@ pub const OPTION_MTE: i32 = 54;
 pub const C_OPTION_LAST: i32 = 55;
 
 /// Names matching `mi_option_e` in `include/mimalloc.h` (index 0 .. `_mi_option_last-1`),
-/// then rewrite-only [`crate::quarantine::OPTION_QUARANTINE`] / [`crate::quarantine::OPTION_ZERO_ON_FREE`].
+/// then rewrite-only `crate::quarantine::OPTION_QUARANTINE` / `crate::quarantine::OPTION_ZERO_ON_FREE`.
 pub const NAMES: [&str; OPTION_COUNT] = [
     "show_errors",
     "show_stats",

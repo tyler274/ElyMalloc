@@ -62,7 +62,12 @@ pub fn is_block_start(area: usize, len: usize, bs: usize, addr: usize) -> bool {
     if bs == 0 || !in_range(area, len, addr) {
         return false;
     }
-    addr.wrapping_sub(area) % bs == 0
+    let diff = addr.wrapping_sub(area);
+    if bs.is_power_of_two() {
+        (diff & (bs - 1)) == 0
+    } else {
+        diff % bs == 0
+    }
 }
 
 /// Align `addr` down to a block start in `[area, area+len)`, or `None`.
@@ -103,19 +108,20 @@ pub const PAGE_MAP_L2_BITS: usize = 13;
 /// Production L1 width (`L1_BITS` when not Kani).
 pub const PAGE_MAP_L1_BITS: usize = 18;
 
-/// Next bump position, or `None` if `align` is bad or the arena is exhausted.
+/// Next bump position, or `None` if `align` is bad, alignment overflows, or the arena is exhausted.
 #[inline]
-pub fn arena_bump_next(
+pub const fn arena_bump_next(
     pos: usize,
     size: usize,
     align: usize,
     arena_size: usize,
 ) -> Option<(usize, usize)> {
-    if align == 0 || !align.is_power_of_two() {
+    let Some(aligned) = crate::checked_align_up(pos, align) else {
         return None;
-    }
-    let aligned = align_up(pos, align);
-    let new_pos = aligned.checked_add(size)?;
+    };
+    let Some(new_pos) = aligned.checked_add(size) else {
+        return None;
+    };
     if new_pos > arena_size {
         return None;
     }
@@ -128,13 +134,34 @@ pub const fn max_alloc_ok(size: usize) -> bool {
     size <= MAX_ALLOC.saturating_sub(PADDING_SIZE)
 }
 
-/// First aligned slot inside an over-mapped range, plus optional ASLR slot `k`.
-///
-/// Production [`crate::os`] jitter picks `k <= extra_slots`. The Kani mmap
-/// model always uses `k = 0`. This lemma does not call the kernel.
-#[cfg_attr(not(any(test, kani)), allow(dead_code))]
+/// Maximum extra `align`-sized ASLR slots inside `[raw, raw + total)` after
+/// placing one `size`-byte aligned region. Returns `None` on invalid inputs or overflow.
 #[inline]
-pub fn mmap_aligned_slot(
+pub const fn mmap_aligned_extra_slots(
+    raw: usize,
+    total: usize,
+    size: usize,
+    align: usize,
+) -> Option<usize> {
+    if size == 0 || align == 0 || !align.is_power_of_two() || total < size {
+        return None;
+    }
+    let Some(aligned) = crate::checked_align_up(raw, align) else {
+        return None;
+    };
+    let Some(end) = raw.checked_add(total) else {
+        return None;
+    };
+    if aligned > end || end - aligned < size {
+        return None;
+    }
+    let room = (end - aligned) - size;
+    Some(room >> align.trailing_zeros())
+}
+
+/// Aligned slot `k` (`0 <= k <= extra_slots`) inside `[raw, raw + total)`.
+#[inline]
+pub const fn mmap_aligned_slot(
     raw: usize,
     total: usize,
     size: usize,
@@ -144,21 +171,28 @@ pub fn mmap_aligned_slot(
     if size == 0 || align == 0 || !align.is_power_of_two() || total < size {
         return None;
     }
-    let aligned = align_up(raw, align);
-    if aligned < raw {
+    let Some(aligned) = crate::checked_align_up(raw, align) else {
+        return None;
+    };
+    let Some(end) = raw.checked_add(total) else {
+        return None;
+    };
+    if aligned > end || end - aligned < size {
         return None;
     }
-    let end = raw.saturating_add(total);
-    let room = end.saturating_sub(aligned).saturating_sub(size);
-    let extra_slots = room / align;
+    let shift_bits = align.trailing_zeros();
+    let extra_slots = ((end - aligned) - size) >> shift_bits;
     if k > extra_slots {
         return None;
     }
-    let chosen = aligned.saturating_add(k.saturating_mul(align));
-    if chosen < aligned || chosen.saturating_add(size) > end {
+    let shift = if shift_bits == 0 {
+        k
+    } else if (k >> (usize::BITS - shift_bits)) != 0 {
         return None;
-    }
-    Some(chosen)
+    } else {
+        k << shift_bits
+    };
+    aligned.checked_add(shift)
 }
 
 /// Validate `posix_memalign` alignment: power of two and at least `PTR_SIZE`.
@@ -195,16 +229,18 @@ pub const fn aslr_aligned_slice(
     align: usize,
     rand: usize,
 ) -> (usize, usize) {
-    let aligned_base = (addr + (align - 1)) & !(align - 1);
-    let room = addr
-        .saturating_add(total)
-        .saturating_sub(aligned_base)
-        .saturating_sub(size);
-    let extra_slots = room / align;
-    let chosen = if extra_slots > 0 {
-        aligned_base + (rand % (extra_slots + 1)) * align
+    let extra_slots = match mmap_aligned_extra_slots(addr, total, size, align) {
+        Some(n) => n,
+        None => return (0, 0),
+    };
+    let k = if extra_slots > 0 {
+        rand % (extra_slots + 1)
     } else {
-        aligned_base
+        0
+    };
+    let chosen = match mmap_aligned_slot(addr, total, size, align, k) {
+        Some(p) => p,
+        None => return (0, 0),
     };
     let lead = chosen - addr;
     let trail = total - lead - size;
