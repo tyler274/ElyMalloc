@@ -196,13 +196,13 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows"
         run: |
-          cargo miri test -p elymalloc-core --all-features --lib -- --test-threads=1
+          cargo +nightly miri test -p elymalloc-core --all-features --lib -- --test-threads=1
       - name: Loom SMP concurrency model-checking (elymalloc-core)
         working-directory: rust
         env:
           RUSTFLAGS: "--cfg loom"
         run: |
-          cargo test -p elymalloc-core --release --lib loom_tests -- --test-threads=1
+          cargo +nightly test -p elymalloc-core --release --lib loom_tests -- --test-threads=1
 
   nixos-malloc:
     name: NixOS VM (memoryAllocator preload)
