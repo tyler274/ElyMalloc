@@ -1,0 +1,508 @@
+//! Exhaustive SMP concurrency model-checking suite using `loom` (M9.1).
+//!
+//! Run with:
+//! `RUSTFLAGS="--cfg loom" cargo test -p elymalloc-core --release --lib loom_tests -- --test-threads=1`
+//!
+//! Every test executes the **production** atomic algorithms (`SpinLockCore`,
+//! `ArenaQuota`, `page::push_thread_free`, `page::collect`,
+//! `page::pop_thread_free_one`) directly over `loom::sync::atomic`, exploring
+//! all valid C++11/Rust memory-ordering interleavings without model drift.
+
+extern crate std;
+
+use crate::arena::{ArenaConfig, ArenaQuota};
+use crate::page::{self, Block, Page, PAGE_MAGIC};
+use crate::spin::LoomSpinLock;
+use crate::sync::AtomicPtr;
+use core::ptr;
+use loom::cell::UnsafeCell;
+use loom::sync::Arc;
+use loom::thread;
+use std::boxed::Box;
+use std::vec::Vec;
+
+/// Heap-backed `Page` + aligned block storage with proper `loom::sync::atomic::AtomicPtr`
+/// lifetime management (`ptr::write` on init, `ptr::drop_in_place` on drop).
+struct LoomPageHarness {
+    page_raw: *mut Page,
+    area_buf: Box<[u64; 64]>, // 512 bytes, 8-byte aligned (up to 8 x 64B blocks)
+}
+
+// SAFETY: `LoomPageHarness` owns a dedicated `Page` + block slab whose
+// cross-thread accesses follow ElyMalloc's single-owner / multi-producer
+// `thread_free` protocol verified by Loom.
+unsafe impl Send for LoomPageHarness {}
+// SAFETY: Shared references only access `Page::thread_free` via Loom-tracked
+// atomic operations or owner-exclusive fields after Loom synchronization.
+unsafe impl Sync for LoomPageHarness {}
+
+impl LoomPageHarness {
+    const BLOCK_SIZE: usize = 64;
+    const CAPACITY: u32 = 4;
+
+    fn new() -> Self {
+        let mut area_buf = Box::new([0u64; 64]);
+        let area_ptr = area_buf.as_mut_ptr().cast::<u8>();
+
+        let layout = std::alloc::Layout::new::<Page>();
+        // SAFETY: `Page` is non-zero-sized and `alloc_zeroed` satisfies its
+        // alignment; we immediately `ptr::write` `thread_free` before any read.
+        let page_raw = unsafe { std::alloc::alloc_zeroed(layout).cast::<Page>() };
+        assert!(!page_raw.is_null());
+
+        // SAFETY: Exclusive ownership of freshly allocated `page_raw` and `area_ptr`.
+        unsafe {
+            ptr::write(
+                &raw mut (*page_raw).thread_free,
+                AtomicPtr::new(ptr::null_mut()),
+            );
+            (*page_raw).magic = PAGE_MAGIC;
+            (*page_raw).block_size = Self::BLOCK_SIZE;
+            (*page_raw).capacity = Self::CAPACITY;
+            (*page_raw).used = Self::CAPACITY;
+            (*page_raw).area = area_ptr;
+            (*page_raw).map_base = area_ptr;
+            (*page_raw).map_size = Self::CAPACITY as usize * Self::BLOCK_SIZE;
+            (*page_raw).key1 = 0x1357_9BDF_2468_ACE1u64 as usize;
+            (*page_raw).key2 = 0xCAFE_BABE_DEAD_BEEFu64 as usize;
+            (*page_raw).local_free = ptr::null_mut();
+        }
+
+        Self { page_raw, area_buf }
+    }
+
+    /// Return the pointer to block `idx` (`0..CAPACITY`).
+    fn block_ptr(&self, idx: usize) -> *mut u8 {
+        assert!(idx < Self::CAPACITY as usize);
+        // SAFETY: `idx * BLOCK_SIZE < area_buf` byte length (512).
+        unsafe {
+            self.area_buf
+                .as_ptr()
+                .cast::<u8>()
+                .cast_mut()
+                .add(idx * Self::BLOCK_SIZE)
+        }
+    }
+
+    fn page(&self) -> *mut Page {
+        self.page_raw
+    }
+
+    /// Walk `local_free` and return all block addresses currently linked on it.
+    unsafe fn drain_local_addrs(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        let pg = self.page_raw;
+        let mut cur = (*pg).local_free;
+        while !cur.is_null() {
+            assert!(out.len() <= Self::CAPACITY as usize, "cycle in local_free");
+            out.push(cur as usize);
+            cur = page::block_next(pg, cur);
+        }
+        (*pg).local_free = ptr::null_mut();
+        out
+    }
+}
+
+impl Drop for LoomPageHarness {
+    fn drop(&mut self) {
+        let layout = std::alloc::Layout::new::<Page>();
+        // SAFETY: `page_raw` was allocated with `layout` and `thread_free` was
+        // initialized with `ptr::write`; drop the Loom atomic before freeing.
+        unsafe {
+            ptr::drop_in_place(&raw mut (*self.page_raw).thread_free);
+            std::alloc::dealloc(self.page_raw.cast::<u8>(), layout);
+        }
+    }
+}
+
+/// Sendable block address wrapper for passing raw block pointers into Loom
+/// worker threads while preserving provenance.
+#[derive(Clone, Copy)]
+struct SendPtr(*mut u8);
+
+// SAFETY: Each `SendPtr` is transferred uniquely to one remote-free worker
+// thread for a single `page::push_thread_free` call.
+unsafe impl Send for SendPtr {}
+
+#[test]
+fn loom_spinlock_mutual_exclusion_and_try_lock() {
+    loom::model(|| {
+        let lock = Arc::new(LoomSpinLock::new());
+        let shared = Arc::new(UnsafeCell::new(0usize));
+
+        let l1 = Arc::clone(&lock);
+        let s1 = Arc::clone(&shared);
+        let t1 = thread::spawn(move || {
+            let mut acquired = 0usize;
+            if let Some(_g) = l1.try_lock() {
+                s1.with_mut(|p| {
+                    // SAFETY: Protected by `LoomSpinLock`; Loom's `UnsafeCell`
+                    // panics immediately on any concurrent unsynchronized access.
+                    unsafe {
+                        *p += 1;
+                    }
+                });
+                acquired += 1;
+            }
+            {
+                let _g = l1.lock();
+                s1.with_mut(|p| {
+                    // SAFETY: Protected by `LoomSpinLock`.
+                    unsafe {
+                        *p += 1;
+                    }
+                });
+                acquired += 1;
+            }
+            acquired
+        });
+
+        let mut main_acquired = 0usize;
+        {
+            let _g = lock.lock();
+            // Re-entrant `try_lock` while held must fail closed without deadlocking.
+            assert!(lock.try_lock().is_none());
+            shared.with_mut(|p| {
+                // SAFETY: Protected by `LoomSpinLock`.
+                unsafe {
+                    *p += 1;
+                }
+            });
+            main_acquired += 1;
+        }
+        if let Some(_g) = lock.try_lock() {
+            shared.with_mut(|p| {
+                // SAFETY: Protected by `LoomSpinLock`.
+                unsafe {
+                    *p += 1;
+                }
+            });
+            main_acquired += 1;
+        }
+
+        let t1_acquired = t1.join().unwrap();
+        let final_val = shared.with(|p| {
+            // SAFETY: Both threads have joined; exclusive read.
+            unsafe { *p }
+        });
+        assert_eq!(final_val, main_acquired + t1_acquired);
+        assert!(final_val >= 2 && final_val <= 4);
+    });
+}
+
+#[test]
+fn loom_spinlock_three_thread_try_lock_contention() {
+    loom::model(|| {
+        let lock = Arc::new(LoomSpinLock::new());
+        let shared = Arc::new(UnsafeCell::new(0usize));
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let l = Arc::clone(&lock);
+            let s = Arc::clone(&shared);
+            handles.push(thread::spawn(move || {
+                if let Some(_g) = l.try_lock() {
+                    s.with_mut(|p| {
+                        // SAFETY: Protected by `LoomSpinLock`.
+                        unsafe {
+                            *p += 1;
+                        }
+                    });
+                    1usize
+                } else {
+                    0usize
+                }
+            }));
+        }
+
+        let main_inc = if let Some(_g) = lock.try_lock() {
+            shared.with_mut(|p| {
+                // SAFETY: Protected by `LoomSpinLock`.
+                unsafe {
+                    *p += 1;
+                }
+            });
+            1usize
+        } else {
+            0usize
+        };
+
+        let mut expected = main_inc;
+        for h in handles {
+            expected += h.join().unwrap();
+        }
+        // At least one contender must always succeed on an initially unlocked lock.
+        assert!(expected >= 1 && expected <= 3);
+        let actual = shared.with(|p| {
+            // SAFETY: All contender threads have joined.
+            unsafe { *p }
+        });
+        assert_eq!(actual, expected);
+    });
+}
+
+#[test]
+fn loom_arena_quota_try_charge_release_never_exceeds_max() {
+    loom::model(|| {
+        let max_bytes = 96usize;
+        let quota = Arc::new(ArenaQuota::new(ArenaConfig::partition(max_bytes)));
+
+        let q1 = Arc::clone(&quota);
+        let t1 = thread::spawn(move || {
+            let mut ok = 0u64;
+            let mut rej = 0u64;
+            if q1.try_charge(64) {
+                let s = q1.stats();
+                assert!(s.live_bytes <= max_bytes);
+                assert!(s.peak_bytes <= max_bytes);
+                q1.release(64);
+                ok += 1;
+            } else {
+                rej += 1;
+            }
+            if q1.try_charge(32) {
+                // Exercise atomic `rollback_charge` (failed downstream alloc).
+                q1.rollback_charge(32, true);
+                rej += 1;
+            } else {
+                rej += 1;
+            }
+            (ok, rej)
+        });
+
+        let mut ok_main = 0u64;
+        let mut rej_main = 0u64;
+        if quota.try_charge(64) {
+            let s = quota.stats();
+            assert!(s.live_bytes <= max_bytes);
+            assert!(s.peak_bytes <= max_bytes);
+            quota.release(64);
+            ok_main += 1;
+        } else {
+            rej_main += 1;
+        }
+
+        let (ok1, rej1) = t1.join().unwrap();
+        let st = quota.stats();
+        assert_eq!(st.live_bytes, 0, "quota leaked bytes after all releases");
+        assert!(st.peak_bytes <= max_bytes, "peak_bytes exceeded max_bytes");
+        assert_eq!(st.alloc_count, ok_main + ok1);
+        assert_eq!(st.quota_rejections, rej_main + rej1);
+    });
+}
+
+#[test]
+fn loom_arena_quota_three_thread_contention_cap() {
+    loom::model(|| {
+        let max_bytes = 64usize;
+        let quota = Arc::new(ArenaQuota::new(ArenaConfig::hard_rt(max_bytes)));
+
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let q = Arc::clone(&quota);
+            handles.push(thread::spawn(move || {
+                if q.try_charge(64) {
+                    let s = q.stats();
+                    assert!(s.live_bytes <= max_bytes);
+                    assert!(s.peak_bytes <= max_bytes);
+                    q.release(64);
+                    (1u64, 0u64)
+                } else {
+                    (0u64, 1u64)
+                }
+            }));
+        }
+
+        let (mut ok, mut rej) = if quota.try_charge(64) {
+            let s = quota.stats();
+            assert!(s.live_bytes <= max_bytes);
+            assert!(s.peak_bytes <= max_bytes);
+            quota.release(64);
+            (1u64, 0u64)
+        } else {
+            (0u64, 1u64)
+        };
+
+        for h in handles {
+            let (ho, hr) = h.join().unwrap();
+            ok += ho;
+            rej += hr;
+        }
+        assert!(ok >= 1, "at least one contender must charge empty quota");
+        assert_eq!(ok + rej, 3);
+        let st = quota.stats();
+        assert_eq!(st.live_bytes, 0);
+        assert_eq!(st.peak_bytes, 64);
+        assert_eq!(st.alloc_count, ok);
+        assert_eq!(st.quota_rejections, rej);
+    });
+}
+
+#[test]
+fn loom_arena_quota_concurrent_charge_and_rollback_to_checkpoint() {
+    loom::model(|| {
+        let max_bytes = 128usize;
+        let quota = Arc::new(ArenaQuota::new(ArenaConfig::partition(max_bytes)));
+        assert!(quota.try_charge(64));
+
+        let q1 = Arc::clone(&quota);
+        let t1 = thread::spawn(move || {
+            let reclaimed = q1.rollback_to_checkpoint(32);
+            assert!(reclaimed <= max_bytes);
+            reclaimed
+        });
+
+        let charged_extra = quota.try_charge(32);
+        let st_mid = quota.stats();
+        assert!(st_mid.live_bytes <= max_bytes);
+        assert!(st_mid.peak_bytes <= max_bytes);
+
+        let reclaimed = t1.join().unwrap();
+        let st_after = quota.stats();
+        assert!(st_after.live_bytes <= max_bytes);
+        assert!(st_after.peak_bytes <= max_bytes);
+        // Rollback must never increase live_bytes beyond total charged bytes.
+        let total_charged = 64usize + if charged_extra { 32 } else { 0 };
+        assert_eq!(st_after.live_bytes + reclaimed, total_charged);
+
+        // Drain remaining live bytes via `reset_live_bytes` (warm restart).
+        let final_reclaimed = quota.reset_live_bytes();
+        assert_eq!(final_reclaimed, st_after.live_bytes);
+        assert_eq!(quota.stats().live_bytes, 0);
+    });
+}
+
+#[test]
+fn loom_cross_thread_remote_free_push_collect_and_quota() {
+    let mut builder = loom::model::Builder::new();
+    builder.preemption_bound = Some(2);
+    builder.check(|| {
+        let harness = Arc::new(LoomPageHarness::new());
+        let quota = Arc::new(ArenaQuota::new(ArenaConfig::partition(256)));
+        assert!(quota.try_charge(64));
+        assert!(quota.try_charge(64));
+        assert!(quota.try_charge(64));
+
+        let b0 = SendPtr(harness.block_ptr(0));
+        let b1 = SendPtr(harness.block_ptr(1));
+        let b2 = harness.block_ptr(2);
+
+        let h1 = Arc::clone(&harness);
+        let q1 = Arc::clone(&quota);
+        let t1 = thread::spawn(move || {
+            // SAFETY: `b0` is a unique live block owned by `h1.page()` being
+            // freed from a non-owning thread.
+            unsafe {
+                page::push_thread_free(h1.page(), b0.0);
+            }
+            q1.release(64);
+        });
+
+        let h2 = Arc::clone(&harness);
+        let q2 = Arc::clone(&quota);
+        let t2 = thread::spawn(move || {
+            // SAFETY: `b1` is a unique live block owned by `h2.page()` being
+            // freed from a non-owning thread.
+            unsafe {
+                page::push_thread_free(h2.page(), b1.0);
+            }
+            q2.release(64);
+        });
+
+        // Owner concurrently collects remote frees and frees its own local block.
+        let mut recovered = Vec::new();
+        // SAFETY: Owner thread has exclusive consumer ownership of `local_free`
+        // and `used`, synchronized with remote producers via `thread_free` AcqRel.
+        unsafe {
+            page::collect(harness.page());
+            recovered.extend(harness.drain_local_addrs());
+            page::push_local(harness.page(), b2);
+            quota.release(64);
+        }
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        // Final owner collection after all remote workers complete.
+        // SAFETY: All remote producers have joined; exclusive owner drain.
+        unsafe {
+            page::collect(harness.page());
+            recovered.extend(harness.drain_local_addrs());
+            // Started with `used = CAPACITY (4)`, freed 3 blocks -> `used == 1`.
+            assert_eq!((*harness.page()).used, LoomPageHarness::CAPACITY - 3);
+        }
+
+        recovered.sort_unstable();
+        let mut expected = std::vec![b0.0 as usize, b1.0 as usize, b2 as usize];
+        expected.sort_unstable();
+        assert_eq!(recovered, expected, "lost or duplicated remote-free block");
+        assert_eq!(quota.stats().live_bytes, 0);
+    });
+}
+
+#[test]
+fn loom_cross_thread_remote_free_pop_one_deterministic_and_quota() {
+    loom::model(|| {
+        let harness = Arc::new(LoomPageHarness::new());
+        let quota = Arc::new(ArenaQuota::new(ArenaConfig::hard_rt(128)));
+        assert!(quota.try_charge(64));
+        assert!(quota.try_charge(64));
+
+        let b0 = SendPtr(harness.block_ptr(0));
+        let b1 = SendPtr(harness.block_ptr(1));
+
+        let h1 = Arc::clone(&harness);
+        let q1 = Arc::clone(&quota);
+        let t1 = thread::spawn(move || {
+            // SAFETY: `b0` is uniquely freed remotely onto `h1.page()`.
+            unsafe {
+                page::push_thread_free(h1.page(), b0.0);
+            }
+            q1.release(64);
+        });
+
+        let h2 = Arc::clone(&harness);
+        let q2 = Arc::clone(&quota);
+        let t2 = thread::spawn(move || {
+            // SAFETY: `b1` is uniquely freed remotely onto `h2.page()`.
+            unsafe {
+                page::push_thread_free(h2.page(), b1.0);
+            }
+            q2.release(64);
+        });
+
+        // Owner concurrently executes the hard-RT O(1) single-pop path while
+        // remote threads push onto `thread_free`.
+        let mut recovered = Vec::new();
+        // SAFETY: Owner is the sole consumer of `thread_free` (no concurrent
+        // `collect` or second `pop_thread_free_one`), so no ABA can occur.
+        let popped = unsafe { page::pop_thread_free_one(harness.page()) };
+        if !popped.is_null() {
+            // `pop_thread_free_one` must clear `block.next` before returning.
+            // SAFETY: `popped` is an aligned `Block` exclusively owned now.
+            unsafe {
+                assert_eq!((*(popped as *const Block)).next, 0);
+            }
+            recovered.push(popped as usize);
+        }
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        // Drain whatever remains on `thread_free` via `collect`.
+        // SAFETY: All producers joined; owner drains remaining nodes.
+        unsafe {
+            page::collect(harness.page());
+            recovered.extend(harness.drain_local_addrs());
+        }
+
+        recovered.sort_unstable();
+        let mut expected = std::vec![b0.0 as usize, b1.0 as usize];
+        expected.sort_unstable();
+        assert_eq!(
+            recovered, expected,
+            "pop_thread_free_one + collect lost or duplicated block"
+        );
+        assert_eq!(quota.stats().live_bytes, 0);
+    });
+}

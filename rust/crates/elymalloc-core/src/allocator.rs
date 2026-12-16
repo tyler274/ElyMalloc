@@ -211,12 +211,14 @@ impl ElyMalloc {
     /// Fallible layout allocation matching [`core::alloc::Allocator::allocate`].
     #[inline]
     pub fn allocate_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        // SAFETY: `mi::malloc_aligned` returns null or a block aligned to `al` of at least `sz` bytes.
         unsafe { raw_alloc_with(layout, false, |sz, al| mi::malloc_aligned(sz, al)) }
     }
 
     /// Fallible zeroed layout allocation matching [`core::alloc::Allocator::allocate_zeroed`].
     #[inline]
     pub fn allocate_zeroed_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
+        // SAFETY: `mi::malloc_aligned` returns null or a block aligned to `al` of at least `sz` bytes.
         unsafe { raw_alloc_with(layout, true, |sz, al| mi::malloc_aligned(sz, al)) }
     }
 
@@ -344,6 +346,7 @@ impl core::fmt::Debug for HeapAlloc {
 impl HeapAlloc {
     /// Create a fresh first-class ElyMalloc heap.
     pub fn new() -> Option<Self> {
+        // SAFETY: `heap::heap_new` initializes a fresh standalone `Heap` or returns null on OOM.
         let h = unsafe { heap::heap_new() };
         NonNull::new(h).map(|heap| Self { heap })
     }
@@ -361,24 +364,28 @@ impl HeapAlloc {
     #[inline]
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn contains(&self, ptr: *const u8) -> bool {
+        // SAFETY: `self.heap` is a live `Heap` owned by `self`; `heap_contains` never dereferences `ptr`.
         unsafe { heap::heap_contains(self.heap.as_ptr(), ptr) }
     }
 
     /// Reclaim free pages in this heap (`force = true` flushes immediately).
     #[inline]
     pub fn collect(&self, force: bool) {
+        // SAFETY: `self.heap` is valid for `&self` and internally spinlock-synchronized.
         unsafe { heap::heap_collect(self.heap.as_ptr(), force) }
     }
 
     /// Bind NUMA node preference for future pages allocated by this heap.
     #[inline]
     pub fn set_numa_affinity(&self, numa_node: i32) {
+        // SAFETY: `self.heap` is valid for `&self` and internally spinlock-synchronized.
         unsafe { heap::heap_set_numa_affinity(self.heap.as_ptr(), numa_node) }
     }
 
     /// Configured NUMA node affinity (`-1` if unset).
     #[inline]
     pub fn numa_node(&self) -> i32 {
+        // SAFETY: `self.heap` is valid for `&self`.
         unsafe { heap::heap_numa_node(self.heap.as_ptr()) }
     }
 
@@ -402,6 +409,7 @@ impl HeapAlloc {
     #[inline]
     pub fn allocate_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
         let h = self.heap.as_ptr();
+        // SAFETY: `h` is a live `Heap` owned by `self`; `heap_malloc_aligned` returns null or a valid block.
         unsafe { raw_alloc_with(layout, false, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
     }
 
@@ -409,6 +417,7 @@ impl HeapAlloc {
     #[inline]
     pub fn allocate_zeroed_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
         let h = self.heap.as_ptr();
+        // SAFETY: `h` is a live `Heap` owned by `self`; `heap_malloc_aligned` returns null or a valid block.
         unsafe { raw_alloc_with(layout, true, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
     }
 
@@ -473,6 +482,7 @@ impl HeapAlloc {
 
 impl Drop for HeapAlloc {
     fn drop(&mut self) {
+        // SAFETY: `self.heap` is owned exclusively by `self` and deleted once on drop.
         unsafe {
             heap::heap_delete(self.heap.as_ptr());
         }
@@ -571,11 +581,14 @@ impl ArenaAlloc {
         allow_large: bool,
         config: ArenaConfig,
     ) -> Option<Self> {
+        // SAFETY: `arena::reserve_with_config` validates `size` and returns null or a fresh owned `Arena`.
         let a = unsafe { arena::reserve_with_config(size, commit, allow_large, true, config) };
         let arena = NonNull::new(a)?;
+        // SAFETY: `arena` is freshly reserved and owned; destroy it if `heap_new_in_arena` fails.
         let arena_guard = DropGuard::new(arena, |a| unsafe {
             arena::destroy_owned(a.as_ptr());
         });
+        // SAFETY: `arena` is valid and live until `arena_guard` drops or is dismissed.
         let h = unsafe { heap::heap_new_in_arena(arena.as_ptr()) };
         let heap = NonNull::new(h)?;
         let arena = DropGuard::dismiss(arena_guard);
@@ -678,6 +691,7 @@ impl ArenaAlloc {
     /// `quota_rejections`) for Moss-RT Health Monitor.
     #[inline]
     pub fn stats(&self) -> ArenaStats {
+        // SAFETY: `self.arena` remains valid for `&self`.
         unsafe { arena::stats(self.arena.as_ptr()) }
     }
 
@@ -720,6 +734,7 @@ impl ArenaAlloc {
     /// calls served from pre-warmed slabs.
     #[inline]
     pub fn backend_slice_bytes(&self) -> usize {
+        // SAFETY: `self.arena` remains valid for `&self`.
         unsafe { arena::bump_offset(self.arena.as_ptr()) }
     }
 
@@ -744,6 +759,7 @@ impl ArenaAlloc {
         let mut total = 0usize;
         for &sz in block_sizes {
             if let Some((bin, _)) = heap::aligned_bin_for_layout(sz, crate::MAX_ALIGN_SIZE) {
+                // SAFETY: `self.heap` is valid for `&self` and internally synchronized.
                 total += unsafe { heap::heap_prewarm_slab_bin(self.heap.as_ptr(), bin, 1) };
             }
         }
@@ -760,6 +776,7 @@ impl ArenaAlloc {
         let Some((bin, _)) = heap::aligned_bin_for_layout(layout.size(), layout.align()) else {
             return 0;
         };
+        // SAFETY: `self.heap` is valid for `&self` and internally synchronized.
         unsafe { heap::heap_prewarm_slab_bin(self.heap.as_ptr(), bin, pages) }
     }
 
@@ -774,6 +791,7 @@ impl ArenaAlloc {
     #[inline]
     pub fn try_alloc_deterministic(&self, layout: Layout) -> Option<NonNull<[u8]>> {
         let h = self.heap.as_ptr();
+        // SAFETY: `h` is a live `Heap` owned by `self`; `heap_try_alloc_deterministic` returns null or a valid block.
         unsafe {
             raw_alloc_with(layout, false, |sz, al| {
                 heap::heap_try_alloc_deterministic(h, sz, al)
@@ -785,6 +803,7 @@ impl ArenaAlloc {
     #[inline]
     pub fn try_alloc_deterministic_zeroed(&self, layout: Layout) -> Option<NonNull<[u8]>> {
         let h = self.heap.as_ptr();
+        // SAFETY: `h` is a live `Heap` owned by `self`; `heap_try_alloc_deterministic` returns null or a valid block.
         unsafe {
             raw_alloc_with(layout, true, |sz, al| {
                 heap::heap_try_alloc_deterministic(h, sz, al)
@@ -834,6 +853,7 @@ impl ArenaAlloc {
     /// Reclaim free blocks inside the arena's heap.
     #[inline]
     pub fn collect(&self, force: bool) {
+        // SAFETY: `self.heap` is valid for `&self` and internally synchronized.
         unsafe { heap::heap_collect(self.heap.as_ptr(), force) }
     }
 
@@ -841,6 +861,7 @@ impl ArenaAlloc {
     #[inline]
     pub fn allocate_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
         let h = self.heap.as_ptr();
+        // SAFETY: `h` is a live `Heap` owned by `self`; `heap_malloc_aligned` returns null or a valid block.
         unsafe { raw_alloc_with(layout, false, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
     }
 
@@ -848,6 +869,7 @@ impl ArenaAlloc {
     #[inline]
     pub fn allocate_zeroed_raw(&self, layout: Layout) -> Option<NonNull<[u8]>> {
         let h = self.heap.as_ptr();
+        // SAFETY: `h` is a live `Heap` owned by `self`; `heap_malloc_aligned` returns null or a valid block.
         unsafe { raw_alloc_with(layout, true, |sz, al| heap::heap_malloc_aligned(h, sz, al)) }
     }
 
@@ -927,6 +949,7 @@ impl ArenaAlloc {
 
 impl Drop for ArenaAlloc {
     fn drop(&mut self) {
+        // SAFETY: `self.heap` is owned exclusively by `self` and deleted once on drop.
         unsafe {
             heap::heap_delete(self.heap.as_ptr());
         }
@@ -988,8 +1011,11 @@ mod tests {
     extern crate std;
     use super::*;
     use core::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(not(miri))]
     use std::sync::Arc;
+    #[cfg(not(miri))]
     use std::thread;
+    #[cfg(not(miri))]
     use std::vec::Vec;
 
     #[test]
@@ -1009,6 +1035,7 @@ mod tests {
         assert_eq!(ran.load(Ordering::Relaxed), 1);
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn elymalloc_raw_allocator_lifecycle_and_zero_tail() {
         let a = ElyMalloc;
@@ -1067,6 +1094,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn heap_alloc_scoped_multithreaded_and_destroy() {
         let heap = Arc::new(HeapAlloc::new().expect("HeapAlloc::new"));
@@ -1120,6 +1148,7 @@ mod tests {
         unsafe { owned.destroy() };
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn arena_alloc_exclusive_reserve_oom_and_managed_buffer() {
         // 1. OS-reserved exclusive arena with strict OOM boundary.
@@ -1168,6 +1197,7 @@ mod tests {
     }
 
     #[cfg(feature = "allocator-api")]
+    #[cfg(not(miri))]
     #[test]
     fn std_allocator_trait_box_and_vec_in_elymalloc_heap_and_arena() {
         extern crate alloc;
@@ -1236,6 +1266,7 @@ mod tests {
         unsafe { arena.destroy() };
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn arena_quota_hard_limit_peer_isolation_and_telemetry() {
         let layout = Layout::from_size_align(64, 16).unwrap();
@@ -1325,6 +1356,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn arena_hard_rt_prewarm_and_deterministic_o1_zero_backend_growth() {
         let rt = ArenaAlloc::reserve_with_config(
@@ -1412,6 +1444,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn arena_rt_m6_partition_restart_reclaims_all_slices_and_quota() {
         let layout = Layout::from_size_align(64, 16).unwrap();
@@ -1470,6 +1503,7 @@ mod tests {
     }
 
     #[cfg(feature = "allocator-api")]
+    #[cfg(not(miri))]
     #[test]
     fn arena_quota_allocator_trait_fail_closed_box_vec() {
         extern crate alloc;

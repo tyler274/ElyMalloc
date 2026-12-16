@@ -279,10 +279,12 @@ unsafe impl Platform for FreestandingPlatform {
 
 fn hardware_trap() -> ! {
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `ud2` is the architectural x86_64 trap instruction for fatal aborts.
     unsafe {
         core::arch::asm!("ud2", options(noreturn, nomem, nostack));
     }
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `brk #1` is the architectural AArch64 trap instruction for fatal aborts.
     unsafe {
         core::arch::asm!("brk #1", options(noreturn, nomem, nostack));
     }

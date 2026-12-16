@@ -5,39 +5,162 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-pub struct SpinLock {
-    locked: AtomicBool,
+/// Internal abstraction allowing `SpinLockCore` to execute verbatim on
+/// `core::sync::atomic::AtomicBool` in production and `loom::sync::atomic::AtomicBool`
+/// under `--cfg loom` SMP model checking.
+pub(crate) trait AtomicFlag {
+    #[allow(dead_code)]
+    fn swap_flag(&self, val: bool, order: Ordering) -> bool;
+    fn compare_exchange_flag(
+        &self,
+        current: bool,
+        new: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool>;
+    #[allow(dead_code)]
+    fn compare_exchange_weak_flag(
+        &self,
+        current: bool,
+        new: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool>;
+    fn store_flag(&self, val: bool, order: Ordering);
 }
 
+impl AtomicFlag for AtomicBool {
+    #[inline]
+    fn swap_flag(&self, val: bool, order: Ordering) -> bool {
+        self.swap(val, order)
+    }
+
+    #[inline]
+    fn compare_exchange_flag(
+        &self,
+        current: bool,
+        new: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool> {
+        self.compare_exchange(current, new, success, failure)
+    }
+
+    #[inline]
+    fn compare_exchange_weak_flag(
+        &self,
+        current: bool,
+        new: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool> {
+        self.compare_exchange_weak(current, new, success, failure)
+    }
+
+    #[inline]
+    fn store_flag(&self, val: bool, order: Ordering) {
+        self.store(val, order);
+    }
+}
+
+#[cfg(all(test, loom))]
+impl AtomicFlag for loom::sync::atomic::AtomicBool {
+    #[inline]
+    fn swap_flag(&self, val: bool, order: Ordering) -> bool {
+        self.swap(val, order)
+    }
+
+    #[inline]
+    fn compare_exchange_flag(
+        &self,
+        current: bool,
+        new: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool> {
+        self.compare_exchange(current, new, success, failure)
+    }
+
+    #[inline]
+    fn compare_exchange_weak_flag(
+        &self,
+        current: bool,
+        new: bool,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<bool, bool> {
+        self.compare_exchange(current, new, success, failure)
+    }
+
+    #[inline]
+    fn store_flag(&self, val: bool, order: Ordering) {
+        self.store(val, order);
+    }
+}
+
+/// IRQ-safe non-allocating spinlock parameterized by its atomic flag.
+pub struct SpinLockCore<F: AtomicFlag> {
+    locked: F,
+}
+
+/// Production spinlock backed by `core::sync::atomic::AtomicBool`.
+pub type SpinLock = SpinLockCore<AtomicBool>;
+
+/// Loom-instrumented spinlock sharing the exact [`SpinLockCore`] implementation.
+#[cfg(all(test, loom))]
+pub(crate) type LoomSpinLock = SpinLockCore<loom::sync::atomic::AtomicBool>;
+
 /// Guard; unlocks and restores local IRQ state on drop.
-pub struct SpinGuard<'a> {
-    lock: &'a SpinLock,
+pub struct SpinGuard<'a, F: AtomicFlag = AtomicBool> {
+    lock: &'a SpinLockCore<F>,
     irq_flags: usize,
 }
 
-impl SpinLock {
+impl SpinLockCore<AtomicBool> {
     /// Unlocked lock for `static` metadata.
     pub const fn new() -> Self {
         Self {
             locked: AtomicBool::new(false),
         }
     }
+}
 
+#[cfg(all(test, loom))]
+impl SpinLockCore<loom::sync::atomic::AtomicBool> {
+    /// Unlocked Loom-tracked lock for exhaustive SMP interleaving tests.
+    pub fn new() -> Self {
+        Self {
+            locked: loom::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl<F: AtomicFlag> SpinLockCore<F> {
     /// Spin until acquired without returning a guard (for `pthread_atfork` prepare).
     #[inline]
     pub fn lock_raw(&self) {
         #[cfg(kani)]
         {
-            let was_locked = self.locked.swap(true, Ordering::Acquire);
+            let was_locked = self.locked.swap_flag(true, Ordering::Acquire);
             assert!(!was_locked, "recursive spinlock acquisition under Kani");
             return;
         }
-        #[cfg(not(kani))]
+        #[cfg(all(not(kani), all(test, loom)))]
+        {
+            while self
+                .locked
+                .compare_exchange_flag(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .is_err()
+            {
+                loom::thread::yield_now();
+            }
+        }
+        #[cfg(all(not(kani), not(all(test, loom))))]
         {
             let mut spins = 0u32;
             while self
                 .locked
-                .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                .compare_exchange_weak_flag(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_err()
             {
                 spins = spins.wrapping_add(1);
@@ -53,7 +176,7 @@ impl SpinLock {
     /// Save/disable local IRQs (on kernel platforms) and spin until acquired.
     /// Must not allocate while held.
     #[inline]
-    pub fn lock(&self) -> SpinGuard<'_> {
+    pub fn lock(&self) -> SpinGuard<'_, F> {
         let irq_flags = crate::os::irq_save();
         self.lock_raw();
         SpinGuard {
@@ -67,11 +190,11 @@ impl SpinLock {
     /// Attempts a single atomic acquisition without spinning; restores local
     /// IRQ state immediately and returns `None` if already held.
     #[inline]
-    pub fn try_lock(&self) -> Option<SpinGuard<'_>> {
+    pub fn try_lock(&self) -> Option<SpinGuard<'_, F>> {
         let irq_flags = crate::os::irq_save();
         let acquired = self
             .locked
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .compare_exchange_flag(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_ok();
         if acquired {
             Some(SpinGuard {
@@ -79,6 +202,7 @@ impl SpinLock {
                 irq_flags,
             })
         } else {
+            // SAFETY: `irq_flags` was returned by the matching `crate::os::irq_save()` above.
             unsafe {
                 crate::os::irq_restore(irq_flags);
             }
@@ -91,20 +215,22 @@ impl SpinLock {
     /// # Safety
     /// Only the `pthread_atfork` child handler; no other thread may be in `lock`.
     pub unsafe fn force_unlock(&self) {
-        self.locked.store(false, Ordering::Release);
+        self.locked.store_flag(false, Ordering::Release);
     }
 }
 
-impl Drop for SpinGuard<'_> {
+impl<F: AtomicFlag> Drop for SpinGuard<'_, F> {
     fn drop(&mut self) {
-        self.lock.locked.store(false, Ordering::Release);
+        self.lock.locked.store_flag(false, Ordering::Release);
+        // SAFETY: `self.irq_flags` was captured by `crate::os::irq_save()` when
+        // constructing this guard and is restored exactly once on drop.
         unsafe {
             crate::os::irq_restore(self.irq_flags);
         }
     }
 }
 
-#[cfg(not(kani))]
+#[cfg(all(not(kani), not(all(test, loom))))]
 fn os_yield() {
     crate::os::yield_now();
 }

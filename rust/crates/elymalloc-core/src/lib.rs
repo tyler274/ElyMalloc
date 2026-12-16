@@ -88,13 +88,15 @@ pub mod alloc;
 pub mod allocator;
 pub mod arena;
 mod bin;
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 mod chaos;
 pub mod global;
 mod heap;
 pub mod hooks;
 pub mod hw;
 mod layout;
+#[cfg(all(test, loom))]
+mod loom_tests;
 mod mem;
 pub mod options;
 mod os;
@@ -106,6 +108,7 @@ mod quarantine;
 mod spin;
 pub mod stats;
 pub mod subproc;
+mod sync;
 mod tls;
 #[cfg(any(kani, test))]
 mod verify;
@@ -249,12 +252,11 @@ pub use heap::{
     heap_new_in_arena, heap_numa_node, heap_of, heap_set_debug_fill_preserve,
     heap_set_numa_affinity, heap_stats_get, heap_stats_merge_to_subproc, heap_theap,
     heap_visit_abandoned_blocks, heap_visit_blocks, page_is_under_utilized, stats_merge,
-    theap_collect, theap_delete, theap_get_default, theap_get_heap,
-    theap_guarded_set_sample_rate, theap_guarded_set_size_bound, theap_malloc,
-    theap_malloc_aligned, theap_malloc_aligned_at, theap_quiescent_abandon, theap_set_default,
-    theap_set_in_threadpool, theap_stats_get, theap_stats_merge_to_heap, theap_visit_blocks,
-    theap_wmalloc_small, theap_wzalloc_small, thread_heap_release, thread_id_of, BlockVisitFun,
-    Heap, HeapArea, Theap,
+    theap_collect, theap_delete, theap_get_default, theap_get_heap, theap_guarded_set_sample_rate,
+    theap_guarded_set_size_bound, theap_malloc, theap_malloc_aligned, theap_malloc_aligned_at,
+    theap_quiescent_abandon, theap_set_default, theap_set_in_threadpool, theap_stats_get,
+    theap_stats_merge_to_heap, theap_visit_blocks, theap_wmalloc_small, theap_wzalloc_small,
+    thread_heap_release, thread_id_of, BlockVisitFun, Heap, HeapArea, Theap,
 };
 pub use hooks::error as report_error;
 pub use options as mi_options;
@@ -267,12 +269,12 @@ pub mod platform {
         hooks, install_hooks, last_errno, FreestandingHooks, FreestandingMemory,
         FreestandingPlatform,
     };
+    #[cfg(feature = "kernel")]
+    pub use crate::os::kernel;
     pub use crate::os::platform::{
         BackingMemory, MappedRegion, Platform, PlatformTls, PlatformTlsSlot, SingleThreadTls,
         StaticPagePool, HUGE_OS_PAGE_SIZE, LARGE_OS_PAGE_SIZE, PROT_NONE, PROT_READ, PROT_WRITE,
     };
-    #[cfg(feature = "kernel")]
-    pub use crate::os::kernel;
     #[cfg(feature = "uefi")]
     pub use crate::os::uefi;
     pub use crate::os::{HostMemory, HostPlatform, HostTls, Mapping, TlsSlot};
@@ -291,7 +293,7 @@ pub fn abort() -> ! {
     os::abort()
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 mod tests {
     extern crate std;
     use super::alloc;
@@ -567,7 +569,9 @@ mod tests {
     fn malloc_too_large_is_enomem() {
         unsafe {
             assert!(alloc::malloc(crate::MAX_ALLOC).is_null());
-            assert!(alloc::malloc(crate::MAX_ALLOC.saturating_sub(crate::PADDING_SIZE) + 1).is_null());
+            assert!(
+                alloc::malloc(crate::MAX_ALLOC.saturating_sub(crate::PADDING_SIZE) + 1).is_null()
+            );
             assert!(alloc::calloc(1, crate::MAX_ALLOC).is_null());
             assert!(alloc::calloc(2, usize::MAX / 2 + 1).is_null());
             assert!(alloc::realloc(core::ptr::null_mut(), crate::MAX_ALLOC).is_null());

@@ -380,6 +380,8 @@ fn splitmix64(mut z: u64) -> u64 {
 /// architecture-specific hardware entropy (`RDRAND`+`RDTSC` on `x86_64`,
 /// `CNTVCT_EL0` on `aarch64`).
 pub fn entropy_seed() -> u64 {
+    // SAFETY: `active_boot_services()` returns `None` after `ExitBootServices` or
+    // a valid `EfiBootServices` pointer registered via `init_from_system_table`.
     unsafe { collect_entropy(active_boot_services()) }
 }
 
@@ -663,10 +665,12 @@ unsafe impl Platform for UefiPlatform {
 
 fn hardware_trap() -> ! {
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `ud2` is the architectural x86_64 trap instruction for fatal aborts.
     unsafe {
         core::arch::asm!("ud2", options(noreturn, nomem, nostack));
     }
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `brk #1` is the architectural AArch64 trap instruction for fatal aborts.
     unsafe {
         core::arch::asm!("brk #1", options(noreturn, nomem, nostack));
     }
@@ -738,7 +742,7 @@ mod tests {
 
     unsafe fn mock_base_addr() -> u64 {
         let st = MOCK.get();
-        (&raw mut (*st).ram.0).cast::<u8>().addr() as u64
+        (&raw mut (*st).ram.0).cast::<u8>().expose_provenance() as u64
     }
 
     unsafe fn mock_page_idx(addr: u64) -> Option<usize> {
@@ -1029,9 +1033,10 @@ mod tests {
             // Leading + trailing trim pages must have been returned to firmware.
             assert_eq!(count_allocated_pages(), SLICE_SIZE / UEFI_PAGE_SIZE);
             // Committed pages must be zeroed (poison 0xA5 overwritten).
-            for i in 0..SLICE_SIZE {
-                assert_eq!(*p.add(i), 0, "byte {i} not zeroed");
-            }
+            assert!(
+                crate::mem::eq_filled(p, 0, SLICE_SIZE),
+                "allocated slice not zeroed"
+            );
 
             // Guard page protect + unprotect via EFI_MEMORY_ATTRIBUTE_PROTOCOL.
             assert!(UefiMemory::protect(p, UEFI_PAGE_SIZE));

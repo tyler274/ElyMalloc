@@ -367,6 +367,7 @@ impl<M: BackingMemory> MappedRegion<M> {
         if size == 0 {
             return None;
         }
+        // SAFETY: `size > 0`; `M::alloc_anon` returns null or a mapped region of `size` bytes.
         let p = unsafe { M::alloc_anon(size) };
         NonNull::new(p).map(|ptr| Self {
             ptr,
@@ -382,6 +383,7 @@ impl<M: BackingMemory> MappedRegion<M> {
         if size == 0 || align == 0 {
             return None;
         }
+        // SAFETY: `size > 0` and `align > 0`; `M::alloc_aligned` validates alignment and returns null or a valid mapping.
         let p = unsafe { M::alloc_aligned(size, align, PROT_READ | PROT_WRITE, 0) };
         NonNull::new(p).map(|ptr| Self {
             ptr,
@@ -397,6 +399,7 @@ impl<M: BackingMemory> MappedRegion<M> {
         if size == 0 || align == 0 {
             return None;
         }
+        // SAFETY: `size > 0` and `align > 0`; `M::alloc_aligned` returns null or a valid mapping with `prot`.
         let p = unsafe { M::alloc_aligned(size, align, prot, extra_flags) };
         NonNull::new(p).map(|ptr| Self {
             ptr,
@@ -434,6 +437,8 @@ impl<M: BackingMemory> MappedRegion<M> {
 impl<M: BackingMemory> Drop for MappedRegion<M> {
     fn drop(&mut self) {
         if !self.leaked {
+            // SAFETY: `self.ptr` and `self.len` came from `M::alloc_*` and have
+            // not been leaked or previously freed.
             unsafe {
                 M::free_pages(self.ptr.as_ptr(), self.len, self.committed);
             }
@@ -584,6 +589,8 @@ impl<const PAGES: usize, const PAGE_SIZE: usize> StaticPagePool<PAGES, PAGE_SIZE
         let _g = self.lock.lock();
         let base = self.base_ptr();
         let base_addr = base.addr();
+        // SAFETY: `self.lock` serializes all accesses to `self.state`; page
+        // indices `i..i+need` are bounds-checked against `PAGES`.
         unsafe {
             let st = self.state.get();
             let mut i = 0usize;
@@ -676,6 +683,7 @@ impl<const PAGES: usize, const PAGE_SIZE: usize> StaticPagePool<PAGES, PAGE_SIZE
     pub fn page_prot(&self, p: *const u8) -> Option<i32> {
         let idx = self.page_index(p)?;
         let _g = self.lock.lock();
+        // SAFETY: `self.lock` guards `self.state`, and `page_index` verified `idx < PAGES`.
         unsafe {
             let st = self.state.get();
             if (*st).mapped[idx] {

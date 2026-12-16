@@ -41,9 +41,10 @@ use crate::mem;
 use crate::os;
 use crate::page_map;
 use crate::ptrx;
+use crate::sync::AtomicPtr;
 use crate::{align_up, PADDING_SIZE, PTR_SIZE, SLICE_SIZE};
 use core::ptr;
-use core::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// One allocated or free object. Overlay: the first word is the encoded next
 /// pointer while the block is on a free list (C `mi_block_t`).
@@ -844,11 +845,17 @@ pub unsafe fn push_thread_free(page: *mut Page, ptr: *mut u8) {
     loop {
         let old = (*page).thread_free.load(Ordering::Relaxed);
         block_set_next(page, b, old);
-        if (*page)
-            .thread_free
-            .compare_exchange_weak(old, b, Ordering::Release, Ordering::Relaxed)
-            .is_ok()
-        {
+        #[cfg(all(test, loom))]
+        let res =
+            (*page)
+                .thread_free
+                .compare_exchange(old, b, Ordering::Release, Ordering::Relaxed);
+        #[cfg(not(all(test, loom)))]
+        let res =
+            (*page)
+                .thread_free
+                .compare_exchange_weak(old, b, Ordering::Release, Ordering::Relaxed);
+        if res.is_ok() {
             break;
         }
     }

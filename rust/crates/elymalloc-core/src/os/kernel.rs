@@ -361,6 +361,8 @@ impl Default for IrqGuard {
 impl Drop for IrqGuard {
     #[inline]
     fn drop(&mut self) {
+        // SAFETY: `self.flags` was saved by `KernelPlatform::irq_save()` when
+        // creating this guard and is restored once on drop.
         unsafe {
             KernelPlatform::irq_restore(self.flags);
         }
@@ -382,6 +384,8 @@ fn hw_entropy() -> u64 {
 #[inline]
 fn native_irq_save() -> usize {
     #[cfg(all(target_os = "none", target_arch = "x86_64"))]
+    // SAFETY: Running in ring-0 bare-metal kernel (`target_os = "none"`); saves
+    // RFLAGS and disables maskable interrupts with `cli`.
     unsafe {
         let flags: usize;
         core::arch::asm!(
@@ -394,6 +398,8 @@ fn native_irq_save() -> usize {
         flags
     }
     #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+    // SAFETY: Running in EL1 bare-metal kernel (`target_os = "none"`); saves
+    // DAIF and masks IRQs.
     unsafe {
         let daif: usize;
         core::arch::asm!(
@@ -440,10 +446,12 @@ unsafe fn native_irq_restore(flags: usize) {
 
 fn hardware_trap() -> ! {
     #[cfg(target_arch = "x86_64")]
+    // SAFETY: `ud2` is the architectural x86_64 trap instruction for fatal aborts.
     unsafe {
         core::arch::asm!("ud2", options(noreturn, nomem, nostack));
     }
     #[cfg(target_arch = "aarch64")]
+    // SAFETY: `brk #1` is the architectural AArch64 trap instruction for fatal aborts.
     unsafe {
         core::arch::asm!("brk #1", options(noreturn, nomem, nostack));
     }
@@ -757,14 +765,19 @@ mod tests {
     extern crate std;
 
     use super::*;
+    #[cfg(not(miri))]
     use crate::alloc as mi;
+    #[cfg(not(miri))]
     use crate::hooks as mi_hooks;
     use crate::layout;
     use crate::os::platform::PlatformTlsSlot;
     use crate::{SLICE_SHIFT, SLICE_SIZE};
     use std::cell::Cell;
+    #[cfg(not(miri))]
     use std::sync::mpsc;
+    #[cfg(not(miri))]
     use std::thread;
+    #[cfg(not(miri))]
     use std::vec::Vec;
     // Host tests run with RUST_TEST_THREADS=1; reset kernel statics cleanly per test.
     fn reset_kernel_state_for_test() {
@@ -1055,6 +1068,7 @@ mod tests {
         reset_kernel_state_for_test();
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn kernel_multicpu_cross_cpu_free_guards_canaries_and_irq_stress() {
         reset_kernel_state_for_test();

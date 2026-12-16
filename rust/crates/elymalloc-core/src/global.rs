@@ -56,7 +56,7 @@ unsafe impl GlobalAlloc for ElyMalloc {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(miri)))]
 mod tests {
     extern crate std;
     use super::*;
