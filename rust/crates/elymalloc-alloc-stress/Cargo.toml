@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "#[global_allocator] stress for elymalloc-core (host linkers + GlobalAlloc)"
+description = "#[global_allocator] stress for elymalloc (host linkers + GlobalAlloc)"
 
 [dependencies]
-elymalloc-core = { path = "../elymalloc-core" }
+elymalloc-core = { package = "elymalloc", path = "../elymalloc-core" }

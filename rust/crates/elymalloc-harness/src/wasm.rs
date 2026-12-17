@@ -226,8 +226,8 @@ mod tests {
 
     #[test]
     fn cargo_tree_libc_line() {
-        assert!(cargo_tree_has_libc("elymalloc-core v1\n libc v0.2.0\n"));
-        assert!(!cargo_tree_has_libc("elymalloc-core v1\n"));
+        assert!(cargo_tree_has_libc("elymalloc v1\n libc v0.2.0\n"));
+        assert!(!cargo_tree_has_libc("elymalloc v1\n"));
         assert!(!cargo_tree_has_libc("notlibc v1\n"));
     }
 }

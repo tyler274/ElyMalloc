@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M9.1 Framekernel TCB `unsafe` inventory & `// SAFETY:` audit for `elymalloc-core`.
+# M9.1 Framekernel TCB `unsafe` inventory & `// SAFETY:` audit for `elymalloc`.
 #
 # Reports exact production safe vs `unsafe` LOC per module and enforces:
 #   1. Zero `unsafe` in pure-safe modules (`layout.rs`, `ptrx.rs`, `sync.rs`,

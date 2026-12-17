@@ -4,16 +4,16 @@ Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.7.2** (
 
 Crate rustdocs (`//!` / `///`) are the per-module source of truth. This README is the operator map (build, NixOS, harness).
 
-For Rust applications, see the [elymalloc-core quickstart](crates/elymalloc-core/README.md).
-From this directory, `cargo doc -p elymalloc-core --no-deps --open` builds the API
-reference and `cargo test -p elymalloc-core --doc` runs the examples. The Rust
+For Rust applications, run `cargo add elymalloc` and see the [quickstart](crates/elymalloc-core/README.md).
+From this directory, `cargo doc -p elymalloc --no-deps --open` builds the API
+reference and `cargo test -p elymalloc --doc` runs the examples. The Rust
 package does not install the C ABI libraries; build those separately below.
 
 ## Crates
 
 | Crate | Role |
 |-------|------|
-| `elymalloc-core` | `no_std` allocator (pages, heaps, arenas). Always-on `MI_SECURE` mitigations. `GlobalAlloc` via `ElyMalloc`. |
+| `elymalloc` | `no_std` allocator (pages, heaps, arenas). Always-on `MI_SECURE` mitigations. `GlobalAlloc` via `ElyMalloc`. |
 | `elymalloc-c` | `cdylib`/`staticlib`: libc + `mi_*`, SONAME `libmimalloc.so.3` or `libmimalloc-secure.so.3`. |
 | `elymalloc-harness` | Oracle, world, browsers, Bun/Serde, Leptos WASM, VMA, wasm, PGO train/use. Logic is unit-tested in the lib. |
 | `vma-core` / `vma-c` | AMD VMA 3.4 C ABI (`libVulkanMemoryAllocator.so.3`). |
@@ -51,7 +51,7 @@ cd rust
 # or: cargo run -p elymalloc-harness -- fuzz --steps 65536 --seed 1
 ```
 
-`cargo test -p elymalloc-core` already runs seeded property tests (alignment, size-class bins, encoded free-list round-trips, padding canaries, quarantine ring), a sequential heap fuzzer (live-set overlap, `usable_size`, realloc prefix, calloc zeros), and a chaos monkey (threads, cross-thread `free`, `fork`). Default step counts fit CI and qemu; `MIMALLOC_CHAOS_STEPS` / `MIMALLOC_CHAOS_SEED` raise the budget. `MIMALLOC_QEMU=1` skips threads and fork. `c-abi` also compiles `tests/chaos.c` under preload.
+`cargo test -p elymalloc` already runs seeded property tests (alignment, size-class bins, encoded free-list round-trips, padding canaries, quarantine ring), a sequential heap fuzzer (live-set overlap, `usable_size`, realloc prefix, calloc zeros), and a chaos monkey (threads, cross-thread `free`, `fork`). Default step counts fit CI and qemu; `MIMALLOC_CHAOS_STEPS` / `MIMALLOC_CHAOS_SEED` raise the budget. `MIMALLOC_QEMU=1` skips threads and fork. `c-abi` also compiles `tests/chaos.c` under preload.
 
 Replay GitHub Rewrite jobs in Docker before push:
 
@@ -92,18 +92,18 @@ This builds C mimalloc with `MI_SECURE=FULL`, locates stock `libjemalloc.so` (`J
 
 ## WASM
 
-`elymalloc-core` targets `wasm32-unknown-unknown` and `wasm32-wasip1` with **no libc, C toolchain, or emscripten**. The OS layer grows linear memory (`memory.grow`); `munmap` cannot shrink it. Threads and `mprotect` guards are no-ops (single process heap).
+`elymalloc` targets `wasm32-unknown-unknown` and `wasm32-wasip1` with **no libc, C toolchain, or emscripten**. The OS layer grows linear memory (`memory.grow`); `munmap` cannot shrink it. Threads and `mprotect` guards are no-ops (single process heap).
 
 ```
 rustup target add wasm32-unknown-unknown wasm32-wasip1
-# also: cargo check -p elymalloc-core --target wasm32-unknown-unknown
+# also: cargo check -p elymalloc --target wasm32-unknown-unknown
 ./tests/wasm-smoke.sh
 ```
 
-`wasm-smoke.sh` (or `cargo run -p elymalloc-harness -- wasm-smoke`) builds a `#[global_allocator]` program for both wasm targets, asserts the module does not import libc `malloc`, runs `smoke` and `stress` (sizes, realloc, calloc, aligned, churn, OOM; sequential only) under `wasmtime`, and runs `elymalloc-core` unit tests on `wasm32-wasip1`.
+`wasm-smoke.sh` (or `cargo run -p elymalloc-harness -- wasm-smoke`) builds a `#[global_allocator]` program for both wasm targets, asserts the module does not import libc `malloc`, runs `smoke` and `stress` (sizes, realloc, calloc, aligned, churn, OOM; sequential only) under `wasmtime`, and runs `elymalloc` unit tests on `wasm32-wasip1`.
 
 ```rust
-use elymalloc_core::ElyMalloc;
+use elymalloc::ElyMalloc;
 
 #[global_allocator]
 static ALLOC: ElyMalloc = ElyMalloc;
@@ -111,7 +111,7 @@ static ALLOC: ElyMalloc = ElyMalloc;
 
 ### Leptos WASM suites
 
-[Leptos](https://github.com/leptos-rs/leptos) (`leptos` 0.8) is a Rust web framework whose reactive runtime (`reactive_graph`, plus `oco` / `either_of` / `hydration_context` / …) is a real WASM allocator workout: thousands of small heap objects, nested owners, memos, and string churn. The harness clones upstream, injects `elymalloc_core::ElyMalloc` as `#[global_allocator]` into those crates, and **runs** `cargo test --lib --target wasm32-wasip1` under wasmtime. Compile/link success is not enough. In-tree `elymalloc-leptos-smoke` is the same `reactive_graph` path without a network fetch. `leptos` CSR is `cargo check --target wasm32-unknown-unknown` (DOM tests need a browser; WASI already executed).
+[Leptos](https://github.com/leptos-rs/leptos) (`leptos` 0.8) is a Rust web framework whose reactive runtime (`reactive_graph`, plus `oco` / `either_of` / `hydration_context` / …) is a real WASM allocator workout: thousands of small heap objects, nested owners, memos, and string churn. The harness clones upstream, injects `elymalloc::ElyMalloc` as `#[global_allocator]` into those crates, and **runs** `cargo test --lib --target wasm32-wasip1` under wasmtime. Compile/link success is not enough. In-tree `elymalloc-leptos-smoke` is the same `reactive_graph` path without a network fetch. `leptos` CSR is `cargo check --target wasm32-unknown-unknown` (DOM tests need a browser; WASI already executed).
 
 ```
 cd rust
@@ -261,12 +261,12 @@ Release builds can enable C-style debug fill (`0xD0` / `0xDF`) with `--features 
 
 ## Formal verification (Kani)
 
-`elymalloc-core` proves layout/bin/padding integer math, a **mmap region table** and **TLS slot** model (`cfg(kani)` backends; production stays unix/`pthread`), **SIMD lane twins** (SSE2/NEON/AVX-512 nests ≡ `write_bytes` / copy / eq; no `core::arch` in Kani), and **real `Page` `init_local_free` / pop / push / `push_thread_free` / collect** (stack `Page`; 64 KiB `page::create` is out of CBMC range). Host tests cover `create` / padding / `destroy` on real mmap; Ghost-page accounting is the spec. `vma-core` proves first-fit / coalesce / `minAlignment` on a fixed-size array twin of the free list (not production `BTreeMap`). Host `cargo test` mirrors each proof with fixed inputs plus `chaos.rs`. Kani is not in nixpkgs; the flake packages the official **0.67.0** GitHub release bundle into `nix develop` (`.#kani`). The GitHub `rewrite.yaml` **kani** job uses the official Kani action and fails if proofs fail.
+`elymalloc` proves layout/bin/padding integer math, a **mmap region table** and **TLS slot** model (`cfg(kani)` backends; production stays unix/`pthread`), **SIMD lane twins** (SSE2/NEON/AVX-512 nests ≡ `write_bytes` / copy / eq; no `core::arch` in Kani), and **real `Page` `init_local_free` / pop / push / `push_thread_free` / collect** (stack `Page`; 64 KiB `page::create` is out of CBMC range). Host tests cover `create` / padding / `destroy` on real mmap; Ghost-page accounting is the spec. `vma-core` proves first-fit / coalesce / `minAlignment` on a fixed-size array twin of the free list (not production `BTreeMap`). Host `cargo test` mirrors each proof with fixed inputs plus `chaos.rs`. Kani is not in nixpkgs; the flake packages the official **0.67.0** GitHub release bundle into `nix develop` (`.#kani`). The GitHub `rewrite.yaml` **kani** job uses the official Kani action and fails if proofs fail.
 
 ```
 nix develop          # cargo-kani on PATH (no cargo install)
 cd rust && ./tests/kani.sh
-# or: cargo kani -p elymalloc-core && cargo kani -p vma-core
+# or: cargo kani -p elymalloc && cargo kani -p vma-core
 ```
 
 Without the flake shell, install via rustup:

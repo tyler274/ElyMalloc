@@ -4,12 +4,12 @@ version = "3.7.2"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Headless UEFI + OVMF smoke binary for elymalloc-core (--features uefi)"
+description = "Headless UEFI + OVMF smoke binary for elymalloc (--features uefi)"
 
 [workspace]
 
 [dependencies]
-elymalloc-core = { path = "../elymalloc-core", default-features = false, features = ["uefi"] }
+elymalloc-core = { package = "elymalloc", path = "../elymalloc-core", default-features = false, features = ["uefi"] }
 
 [profile.dev]
 panic = "abort"

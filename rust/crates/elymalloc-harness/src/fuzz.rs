@@ -1,6 +1,6 @@
 //! Longer seeded fuzz / chaos run (`elymalloc-harness fuzz`).
 //!
-//! Default `cargo test -p elymalloc-core` already runs the property tests, heap
+//! Default `cargo test -p elymalloc` already runs the property tests, heap
 //! fuzzer, and chaos monkey at a CI-sized step count. This subcommand raises
 //! `MIMALLOC_CHAOS_STEPS` and re-runs those tests, then the C ABI `chaos.c`
 //! probe (same binary as `c-abi`).
@@ -19,7 +19,7 @@ pub fn run(steps: u32, seed: u64) -> Result<()> {
     cargo_ok(&[
         "test",
         "-p",
-        "elymalloc-core",
+        "elymalloc",
         "--release",
         "chaos::",
         "--",

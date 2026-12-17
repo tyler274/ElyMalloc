@@ -1,7 +1,7 @@
 //! Zero-overhead `no_std` platform and backing-memory abstractions.
 //!
 //! [`BackingMemory`], [`PlatformTls`], and [`Platform`] decouple the allocator
-//! core from any concrete OS or libc so `elymalloc-core` compiles cleanly for
+//! core from any concrete OS or libc so `elymalloc` compiles cleanly for
 //! POSIX, Windows, WebAssembly, Kani, UEFI (`*-unknown-uefi`), and bare-metal
 //! kernels (`*-unknown-none`) with zero dynamic dispatch on hot paths.
 //!

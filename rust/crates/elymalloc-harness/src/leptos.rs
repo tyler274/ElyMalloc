@@ -1,6 +1,6 @@
 //! [Leptos](https://github.com/leptos-rs/leptos) test suites as WASM allocator stress.
 //!
-//! Clone upstream, inject `elymalloc_core::ElyMalloc` as `#[global_allocator]` into
+//! Clone upstream, inject `elymalloc::ElyMalloc` as `#[global_allocator]` into
 //! crates that run without a browser DOM, and **run** `cargo test` on
 //! `wasm32-wasip1` under wasmtime. Compile/link success is not enough.
 //! Also builds and runs in-tree `elymalloc-leptos-smoke` (reactive_graph churn).
@@ -130,10 +130,10 @@ pub fn inject_mimalloc(crate_dir: &Path, elymalloc_core: &Path) -> Result<bool> 
         rs.truncate(i);
     }
     let dep = format!(
-        "\n[dev-dependencies.elymalloc-core]\npath = \"{}\"\n",
+        "\n[dev-dependencies.elymalloc]\npath = \"{}\"\n",
         path_toml(elymalloc_core)
     );
-    if !toml.contains("[dev-dependencies.elymalloc-core]") {
+    if !toml.contains("[dev-dependencies.elymalloc]") {
         toml.push_str(&dep);
         fs::write(&cargo, toml)?;
     }
@@ -142,7 +142,7 @@ pub fn inject_mimalloc(crate_dir: &Path, elymalloc_core: &Path) -> Result<bool> 
     }
     rs.push_str(INJECT_MARK);
     rs.push_str(
-        "\n#[cfg(test)]\n#[global_allocator]\nstatic __MIMALLOC_REWRITE: elymalloc_core::ElyMalloc = elymalloc_core::ElyMalloc;\n",
+        "\n#[cfg(test)]\n#[global_allocator]\nstatic __MIMALLOC_REWRITE: elymalloc::ElyMalloc = elymalloc::ElyMalloc;\n",
     );
     fs::write(&lib, rs)?;
     Ok(true)
@@ -454,7 +454,7 @@ mod tests {
         assert!(rs.contains("global_allocator"));
         let toml = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
         assert_eq!(
-            toml.matches("[dev-dependencies.elymalloc-core]").count(),
+            toml.matches("[dev-dependencies.elymalloc]").count(),
             1,
             "{toml}"
         );

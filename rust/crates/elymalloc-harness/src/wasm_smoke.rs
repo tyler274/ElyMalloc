@@ -138,7 +138,7 @@ pub fn run() -> Result<()> {
         bail!("wasmtime wasip1 failed");
     }
 
-    println!("==> cargo test elymalloc-core --target wasm32-wasip1");
+    println!("==> cargo test elymalloc --target wasm32-wasip1");
     if std::env::var_os("CARGO_TARGET_WASM32_WASIP1_RUNNER").is_none() {
         let include = crate::repo_root().join("include");
         let runner = if include.is_dir() {
@@ -153,10 +153,10 @@ pub fn run() -> Result<()> {
         std::env::set_var("CARGO_TARGET_WASM32_WASIP1_RUNNER", runner);
     }
     let st = cargo_in_root()
-        .args(["test", "-p", "elymalloc-core", "--target", "wasm32-wasip1"])
+        .args(["test", "-p", "elymalloc", "--target", "wasm32-wasip1"])
         .status()?;
     if !st.success() {
-        bail!("elymalloc-core wasm tests failed");
+        bail!("elymalloc wasm tests failed");
     }
     let st = cargo_in_root()
         .args([

@@ -1,7 +1,7 @@
 //! Exhaustive SMP concurrency model-checking suite using `loom` (M9.1).
 //!
 //! Run with:
-//! `RUSTFLAGS="--cfg loom" cargo test -p elymalloc-core --release --lib loom_tests -- --test-threads=1`
+//! `RUSTFLAGS="--cfg loom" cargo test -p elymalloc --release --lib loom_tests -- --test-threads=1`
 //!
 //! Every test executes the **production** atomic algorithms (`SpinLockCore`,
 //! `ArenaQuota`, `page::push_thread_free`, `page::collect`,

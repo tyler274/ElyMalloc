@@ -1,22 +1,22 @@
 # ElyMalloc for Rust
 
-`elymalloc-core` is a `no_std` allocator with thread-local heaps and arenas.
+`elymalloc` is a `no_std` allocator with thread-local heaps and arenas.
 It implements `GlobalAlloc` without depending on Rust's `alloc` crate. On Unix
 it uses libc for OS services. It does not export a replacement C `malloc`.
 
 ## Use as the global allocator
 
-Add this dependency to your application's `Cargo.toml`:
+Run `cargo add elymalloc` or add this dependency to your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-elymalloc-core = "3.7.2"
+elymalloc = "3.7.2"
 ```
 
 Declare the allocator once in the final application, not in a reusable library:
 
 ```rust
-use elymalloc_core::ElyMalloc;
+use elymalloc::ElyMalloc;
 
 #[global_allocator]
 static GLOBAL: ElyMalloc = ElyMalloc;

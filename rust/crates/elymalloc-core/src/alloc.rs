@@ -126,7 +126,7 @@ pub unsafe fn wzalloc_small(wsize: usize) -> *mut u8 {
 /// Allocate `count * size` zeroed bytes. Returns null on overflow or failure.
 ///
 /// ```
-/// use elymalloc_core::{calloc, free};
+/// use elymalloc::{calloc, free};
 ///
 /// // SAFETY: read only the four zeroed bytes, then release the block once.
 /// unsafe {

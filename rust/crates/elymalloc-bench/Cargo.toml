@@ -7,5 +7,5 @@ publish = false
 description = "GlobalAlloc malloc microbench (time + user instruction counts)"
 
 [dependencies]
-elymalloc-core = { path = "../elymalloc-core" }
+elymalloc-core = { package = "elymalloc", path = "../elymalloc-core" }
 libc.workspace = true

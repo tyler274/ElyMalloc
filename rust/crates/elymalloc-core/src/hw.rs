@@ -35,7 +35,7 @@ const BIT_CLZERO: u32 = 1 << 4;
 #[cfg(all(target_arch = "x86_64", not(any(kani, miri))))]
 const BIT_INIT: u32 = 1 << 31;
 
-/// Runtime-probed CPU feature flags relevant to `elymalloc-core`.
+/// Runtime-probed CPU feature flags relevant to `elymalloc`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CpuFeatures {
     bits: u32,

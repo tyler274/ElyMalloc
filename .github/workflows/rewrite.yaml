@@ -35,7 +35,7 @@ jobs:
       - name: Tests
         working-directory: rust
         run: |
-          cargo test -p elymalloc-core --release -- --test-threads=1
+          cargo test -p elymalloc --release -- --test-threads=1
           cargo build --release -p elymalloc-c
           cargo run -p elymalloc-harness -- c-abi
 
@@ -51,28 +51,28 @@ jobs:
       - name: no_std target checks (UEFI, bare-metal kernel, Wasm)
         working-directory: rust
         run: |
-          cargo check -p elymalloc-core --no-default-features --target x86_64-unknown-uefi
-          cargo check -p elymalloc-core --no-default-features --target aarch64-unknown-uefi
-          cargo check -p elymalloc-core --no-default-features --features uefi --target x86_64-unknown-uefi
-          cargo check -p elymalloc-core --no-default-features --features uefi --target aarch64-unknown-uefi
-          cargo check -p elymalloc-core --no-default-features --target x86_64-unknown-none
-          cargo check -p elymalloc-core --no-default-features --target aarch64-unknown-none
-          cargo check -p elymalloc-core --no-default-features --features kernel --target x86_64-unknown-none
-          cargo check -p elymalloc-core --no-default-features --features kernel --target aarch64-unknown-none
-          cargo check -p elymalloc-core --no-default-features --target wasm32-unknown-unknown
-          cargo check -p elymalloc-core --no-default-features --target wasm32-wasip1
+          cargo check -p elymalloc --no-default-features --target x86_64-unknown-uefi
+          cargo check -p elymalloc --no-default-features --target aarch64-unknown-uefi
+          cargo check -p elymalloc --no-default-features --features uefi --target x86_64-unknown-uefi
+          cargo check -p elymalloc --no-default-features --features uefi --target aarch64-unknown-uefi
+          cargo check -p elymalloc --no-default-features --target x86_64-unknown-none
+          cargo check -p elymalloc --no-default-features --target aarch64-unknown-none
+          cargo check -p elymalloc --no-default-features --features kernel --target x86_64-unknown-none
+          cargo check -p elymalloc --no-default-features --features kernel --target aarch64-unknown-none
+          cargo check -p elymalloc --no-default-features --target wasm32-unknown-unknown
+          cargo check -p elymalloc --no-default-features --target wasm32-wasip1
           cargo clippy --manifest-path crates/elymalloc-uefi-smoke/Cargo.toml --target x86_64-unknown-uefi -- -D warnings
           cargo clippy --manifest-path crates/elymalloc-uefi-smoke/Cargo.toml --target aarch64-unknown-uefi -- -D warnings
       - name: Feature-matrix unit, verify, and chaos tests
         working-directory: rust
         run: |
-          cargo test -p elymalloc-core --features uefi --release -- --test-threads=1
-          cargo test -p elymalloc-core --features kernel --release -- --test-threads=1
-          cargo test -p elymalloc-core --features "debug-fill uefi kernel" --release -- --test-threads=1
+          cargo test -p elymalloc --features uefi --release -- --test-threads=1
+          cargo test -p elymalloc --features kernel --release -- --test-threads=1
+          cargo test -p elymalloc --features "debug-fill uefi kernel" --release -- --test-threads=1
           if rustc --version | awk '{split($2,v,"."); exit !(v[1]>1 || (v[1]==1 && v[2]>=100))}'; then
-            cargo test -p elymalloc-core --all-features --release -- --test-threads=1
-            cargo check -p elymalloc-core --no-default-features --features "uefi allocator-api" --target x86_64-unknown-uefi
-            cargo check -p elymalloc-core --no-default-features --features "kernel allocator-api" --target x86_64-unknown-none
+            cargo test -p elymalloc --all-features --release -- --test-threads=1
+            cargo check -p elymalloc --no-default-features --features "uefi allocator-api" --target x86_64-unknown-uefi
+            cargo check -p elymalloc --no-default-features --features "kernel allocator-api" --target x86_64-unknown-none
           fi
       - name: UEFI OVMF headless smoke (x86_64)
         working-directory: rust
@@ -100,9 +100,9 @@ jobs:
           MIMALLOC_QEMU: "1"
           RUST_TEST_THREADS: "1"
         run: |
-          cargo test -p elymalloc-core --release --target aarch64-unknown-linux-gnu -- --test-threads=1
+          cargo test -p elymalloc --release --target aarch64-unknown-linux-gnu -- --test-threads=1
           cargo build --release -p elymalloc-c --target aarch64-unknown-linux-gnu
-          cargo check -p elymalloc-core --target aarch64-unknown-linux-musl
+          cargo check -p elymalloc --target aarch64-unknown-linux-musl
           cargo build --release -p elymalloc-c --target aarch64-unknown-linux-musl || \
             cargo check -p elymalloc-c --target aarch64-unknown-linux-musl
           aarch64-linux-gnu-gcc -O2 -pthread tests/smoke.c -o /tmp/mi-smoke-aarch64
@@ -129,7 +129,7 @@ jobs:
           MIMALLOC_QEMU: "1"
           RUST_TEST_THREADS: "1"
         run: |
-          cargo test -p elymalloc-core --release --target riscv64gc-unknown-linux-gnu -- --test-threads=1
+          cargo test -p elymalloc --release --target riscv64gc-unknown-linux-gnu -- --test-threads=1
           cargo build --release -p elymalloc-c --target riscv64gc-unknown-linux-gnu
           riscv64-linux-gnu-gcc -O2 -pthread tests/smoke.c -o /tmp/mi-smoke-riscv
           qemu-riscv64 -L /usr/riscv64-linux-gnu \
@@ -145,7 +145,7 @@ jobs:
       - name: Tests
         working-directory: rust
         run: |
-          cargo test -p elymalloc-core --release -- --test-threads=1
+          cargo test -p elymalloc --release -- --test-threads=1
           cargo build --release -p elymalloc-c
           cargo run -p elymalloc-harness -- c-abi
 
@@ -159,7 +159,7 @@ jobs:
         working-directory: rust
         shell: bash
         run: |
-          cargo test -p elymalloc-core --release -- --test-threads=1
+          cargo test -p elymalloc --release -- --test-threads=1
           cargo build --release -p elymalloc-c
           cargo run -p elymalloc-harness -- c-abi
 
@@ -169,11 +169,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - name: elymalloc-core
+      - name: elymalloc
         uses: model-checking/kani-github-action@v1
         with:
           working-directory: rust
-          args: -p elymalloc-core --no-assertion-reach-checks --output-format=terse -j 4
+          args: -p elymalloc --no-assertion-reach-checks --output-format=terse -j 4
       - name: vma-core
         uses: model-checking/kani-github-action@v1
         with:
@@ -191,18 +191,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri, rust-src
-      - name: Miri Tree Borrows (elymalloc-core)
+      - name: Miri Tree Borrows (elymalloc)
         working-directory: rust
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows"
         run: |
-          cargo +nightly miri test -p elymalloc-core --all-features --lib -- --test-threads=1
-      - name: Loom SMP concurrency model-checking (elymalloc-core)
+          cargo +nightly miri test -p elymalloc --all-features --lib -- --test-threads=1
+      - name: Loom SMP concurrency model-checking (elymalloc)
         working-directory: rust
         env:
           RUSTFLAGS: "--cfg loom"
         run: |
-          cargo +nightly test -p elymalloc-core --release --lib loom_tests -- --test-threads=1
+          cargo +nightly test -p elymalloc --release --lib loom_tests -- --test-threads=1
 
   nixos-malloc:
     name: NixOS VM (memoryAllocator preload)
