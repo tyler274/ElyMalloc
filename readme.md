@@ -1,3 +1,9 @@
+# ElyMalloc
+
+For the Rust allocator, start with the [elymalloc-core quickstart](rust/crates/elymalloc-core/README.md).
+The [Rust workspace guide](rust/README.md) covers the separate C ABI build and test harness.
+The upstream mimalloc documentation below describes the C implementation.
+
 <img align="left" width="100" height="100" src="doc/mimalloc-logo.png"/>
 <div align="right">
 <sup> v3:</sup><a href="https://github.com/microsoft/mimalloc/actions/workflows/test.yaml"><img src="https://github.com/microsoft/mimalloc/actions/workflows/test.yaml/badge.svg?branch=dev3"/></a>

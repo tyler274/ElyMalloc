@@ -123,7 +123,23 @@ pub unsafe fn wzalloc_small(wsize: usize) -> *mut u8 {
     p
 }
 
-/// `calloc`: overflow of `count * size` is `ENOMEM`.
+/// Allocate `count * size` zeroed bytes. Returns null on overflow or failure.
+///
+/// ```
+/// use elymalloc_core::{calloc, free};
+///
+/// // SAFETY: read only the four zeroed bytes, then release the block once.
+/// unsafe {
+///     let p = calloc(4, 1);
+///     assert!(!p.is_null());
+///     assert_eq!(core::slice::from_raw_parts(p, 4), &[0; 4]);
+///     free(p);
+/// }
+/// ```
+///
+/// # Safety
+/// Follow [`malloc`]'s bounds and lifetime rules. Zero bytes are not a valid
+/// representation of every Rust type.
 #[inline]
 pub unsafe fn calloc(count: usize, size: usize) -> *mut u8 {
     let Some(total) = count.checked_mul(size) else {
@@ -138,8 +154,13 @@ pub unsafe fn calloc(count: usize, size: usize) -> *mut u8 {
 }
 
 /// `realloc`: null `p` is `malloc`; `newsize == 0` frees and returns `malloc(0)`.
-/// In-place if the existing block belongs to the current default heap, fits,
-/// and does not waste more than 1/8th (or ≥ 1/2 for a huge singleton page).
+/// For nonzero `newsize`, failure returns null and leaves `p` live. Success
+/// preserves the common prefix; newly added bytes are uninitialized.
+///
+/// # Safety
+/// Pass null or a pointer satisfying [`free`]'s requirements. On success use
+/// only the returned pointer, even if the address did not change. A zero-size
+/// request consumes the original block even when the result is null.
 pub unsafe fn realloc(p: *mut u8, newsize: usize) -> *mut u8 {
     if p.is_null() {
         return malloc(newsize);
@@ -197,7 +218,12 @@ pub unsafe fn expand(p: *mut u8, newsize: usize) -> *mut u8 {
     }
 }
 
-/// `free`: null and foreign pointers are no-ops. Padding failure does not recycle.
+/// Release a block, possibly from another thread. Null is a no-op.
+///
+/// # Safety
+/// Pass null or the base pointer of a live ElyMalloc allocation. Ensure all
+/// accesses have ended, including on other threads. Never use the block again
+/// or pass it to another deallocator.
 pub unsafe fn free(p: *mut u8) {
     if p.is_null() {
         return;

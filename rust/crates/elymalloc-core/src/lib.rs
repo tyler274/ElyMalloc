@@ -1,11 +1,11 @@
-//! ElyMalloc core (`no_std`, no `alloc` crate).
+#![doc = include_str!("../README.md")]
 //!
-//! Drop-in for C mimalloc **v3.5.3**: same size classes, page sizes, padding,
-//! and `mi_*` semantics. Security mitigations that C gates behind `MI_SECURE`
-//! (encoded free lists, guard pages, overflow/double-free checks) are always on.
+//! # Choosing an API
 //!
-//! The C ABI lives in `elymalloc-c`. This crate is also a
-//! [`core::alloc::GlobalAlloc`] ([`ElyMalloc`]) for `wasm32` and Rust programs.
+//! Use [`ElyMalloc`] for [`core::alloc::GlobalAlloc`], or [`HeapAlloc`] and
+//! [`ArenaAlloc`] for explicit allocation domains. See [`platform`] for OS
+//! integration and [`alloc`] for unsafe C-style allocation functions.
+//! The design follows mimalloc 3.7.2; the C ABI lives in `elymalloc-c`.
 //!
 //! # Papers / other allocators
 //!
@@ -54,9 +54,8 @@
 //!
 //! # Invariants
 //!
-//! - Every user pointer lives in a 64 KiB-aligned *slice*. The page map
-//!   maps each slice to its `Page` (or null). `free(NULL)` and foreign
-//!   pointers are no-ops.
+//! - The page map associates each [`SLICE_SIZE`]-aligned slice with its
+//!   `Page` (or null). [`free`] accepts null, but not foreign pointers.
 //! - A page holds equal-sized blocks. `used - |thread_free|` is the number
 //!   of live blocks; after collecting the concurrent list,
 //!   `used + |local_free| == capacity`.

@@ -22,7 +22,7 @@
 //!   CPU owns its own `Theap` (`tid = cpu_id + 1`); cross-CPU `free()` uses
 //!   ElyMalloc's lock-free atomic `thread_free` remote list.
 //! - **IRQ-safe metadata spinlocks**: [`KernelPlatform::irq_save`] /
-//!   [`KernelPlatform::irq_restore`] wrap every [`crate::spin::SpinLock`]
+//!   [`KernelPlatform::irq_restore`] wrap every `SpinLock`
 //!   acquisition (and are exposed as [`IrqGuard`]) so an interrupt handler on
 //!   the same CPU can never deadlock against an interrupted allocator lock.
 //! - **Guard pages, entropy, panic-free OOM**: supports real unmapped/NX

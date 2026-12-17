@@ -32,7 +32,8 @@ unsafe impl GlobalAlloc for ElyMalloc {
     }
 
     /// # Safety
-    /// `ptr` is from a previous `alloc` / `realloc` of this allocator, or null.
+    /// `ptr` must denote a live allocation from this allocator and `layout`
+    /// must match the layout used for that allocation.
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
         mi::free(ptr);
     }

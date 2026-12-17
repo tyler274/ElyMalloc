@@ -4,6 +4,11 @@ Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.7.2** (
 
 Crate rustdocs (`//!` / `///`) are the per-module source of truth. This README is the operator map (build, NixOS, harness).
 
+For Rust applications, see the [elymalloc-core quickstart](crates/elymalloc-core/README.md).
+From this directory, `cargo doc -p elymalloc-core --no-deps --open` builds the API
+reference and `cargo test -p elymalloc-core --doc` runs the examples. The Rust
+package does not install the C ABI libraries; build those separately below.
+
 ## Crates
 
 | Crate | Role |
