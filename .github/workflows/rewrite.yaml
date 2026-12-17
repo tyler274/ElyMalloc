@@ -173,7 +173,8 @@ jobs:
         uses: model-checking/kani-github-action@v1
         with:
           working-directory: rust
-          args: -p elymalloc --no-assertion-reach-checks --output-format=terse -j 4
+          # Limit concurrent CBMC processes during memory-heavy allocator proofs.
+          args: -p elymalloc --no-assertion-reach-checks --output-format=terse -j 2
       - name: vma-core
         uses: model-checking/kani-github-action@v1
         with:
