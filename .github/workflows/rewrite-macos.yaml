@@ -1,0 +1,38 @@
+# ElyMalloc rewrite CI on Apple arm64.
+# GitHub-hosted macOS runners are scarce, so this job runs outside the pull
+# request gate: on default-branch pushes, on a daily schedule and on demand.
+name: Rewrite macOS
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 9 * * *"
+  push:
+    branches: [main, main3]
+    paths:
+      - "rust/**"
+      - "include/**"
+      - "test/**"
+      - ".github/workflows/rewrite-macos.yaml"
+
+concurrency:
+  group: rewrite-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos-arm64:
+    name: macOS arm64 (core + c-abi)
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tests
+        working-directory: rust
+        run: |
+          cargo test -p elymalloc --release -- --test-threads=1
+          cargo build --release -p elymalloc-c
+          cargo run -p elymalloc-harness -- c-abi
