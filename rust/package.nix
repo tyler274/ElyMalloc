@@ -163,13 +163,13 @@ rustPlatform.buildRustPackage {
     export INCLUDE=${../include}
     # Core tests share the process heap; parallel rustc threads flake
     # (chaos_cross_thread_free cookies, heap_visit live counts).
-    cargo test --offline -p elymalloc-core --release ${targetFlag} -- --test-threads=1
+    cargo test --offline -p elymalloc --release ${targetFlag} -- --test-threads=1
     cargo test --offline -p elymalloc-wasm-smoke --release ${targetFlag}
     cargo test --offline -p elymalloc-leptos-smoke --release ${targetFlag}
     cargo test --offline -p elymalloc-harness --release ${targetFlag}
     cargo test --offline -p elymalloc-alloc-stress --release ${targetFlag}
     ${lib.optionalString (cargoTarget == null) ''
-    cargo check --offline -p elymalloc-core --target wasm32-unknown-unknown
+    cargo check --offline -p elymalloc --target wasm32-unknown-unknown
     cargo check --offline -p elymalloc-wasm-smoke --target wasm32-unknown-unknown
     cargo check --offline -p elymalloc-leptos-smoke --target wasm32-unknown-unknown
     ''}

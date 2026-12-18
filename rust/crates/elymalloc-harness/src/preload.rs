@@ -608,21 +608,21 @@ pub fn run() -> Result<()> {
             st.run_exit("clang-stress", 60, &stress_c, &["2", "4", "2"])?;
         }
 
-        println!("==> rustc: rebuild and test elymalloc-core under LD_PRELOAD");
+        println!("==> rustc: rebuild and test elymalloc under LD_PRELOAD");
         let err_path = cache.join("cargo-test.err");
         let mut cmd = cargo_in_root();
-        cmd.args(["test", "-p", "elymalloc-core", "--offline"])
+        cmd.args(["test", "-p", "elymalloc", "--offline"])
             .env("LD_PRELOAD", &so)
             .stderr(std::fs::File::create(&err_path)?);
         let ok = cmd.status()?.success();
         if ok {
-            println!("  ok   cargo-test-elymalloc-core");
+            println!("  ok   cargo-test-elymalloc");
             st.pass += 1;
-            st.record("PASS", "cargo-test-elymalloc-core");
+            st.record("PASS", "cargo-test-elymalloc");
         } else {
-            println!("  FAIL cargo-test-elymalloc-core");
+            println!("  FAIL cargo-test-elymalloc");
             st.fail += 1;
-            st.record("FAIL", "cargo-test-elymalloc-core");
+            st.record("FAIL", "cargo-test-elymalloc");
         }
     }
 

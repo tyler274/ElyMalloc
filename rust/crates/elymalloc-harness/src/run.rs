@@ -7,7 +7,7 @@ use crate::process::cargo_ok;
 
 pub fn run() -> Result<()> {
     cargo_ok(&["test", "-p", "elymalloc-harness"])?;
-    cargo_ok(&["test", "-p", "elymalloc-core", "--", "--test-threads=1"])?;
+    cargo_ok(&["test", "-p", "elymalloc", "--", "--test-threads=1"])?;
     cargo_ok(&["test", "-p", "elymalloc-wasm-smoke"])?;
     cargo_ok(&["test", "-p", "elymalloc-leptos-smoke"])?;
     cargo_ok(&["test", "-p", "elymalloc-alloc-stress"])?;

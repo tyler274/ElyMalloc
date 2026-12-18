@@ -1,6 +1,6 @@
 //! OS and freestanding platform primitives behind zero-overhead `no_std` traits.
 //!
-//! `elymalloc-core` is `no_std` and must not call `std` (it allocates).
+//! `elymalloc` is `no_std` and must not call `std` (it allocates).
 //! Target-specific backends (`linux`, `macos`, `unix`, `windows`, `wasm`,
 //! `kani`, `freestanding`) implement [`BackingMemory`], [`PlatformTls`], and
 //! [`Platform`]. Callers use [`Mapping`], [`TlsSlot`], [`thread_id`],

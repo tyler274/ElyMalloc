@@ -219,7 +219,7 @@ if command -v brew >/dev/null 2>&1 && [[ -d "$(brew --prefix llvm 2>/dev/null)/b
   export PATH="$(brew --prefix llvm)/bin:$PATH"
 fi
 cd "$HOME/mimalloc/rust"
-cargo test -p elymalloc-core --release
+cargo test -p elymalloc --release
 cargo build --release -p elymalloc-c
 cargo run -p elymalloc-harness -- c-abi
 EOF

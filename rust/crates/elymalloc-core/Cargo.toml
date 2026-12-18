@@ -1,9 +1,18 @@
 [package]
-name = "elymalloc-core"
+name = "elymalloc"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "ElyMalloc no_std core (drop-in for mimalloc v3.7.2; always-on MI_SECURE mitigations)"
+description = "A no_std Rust allocator with GlobalAlloc support, thread-local heaps and arenas"
+repository = "https://github.com/tyler274/ElyMalloc"
+documentation = "https://docs.rs/elymalloc"
+readme = "README.md"
+keywords = ["allocator", "malloc", "mimalloc", "no-std"]
+categories = ["memory-management", "no-std"]
+include = ["src/**/*.rs", "README.md", "LICENSE"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = []
@@ -28,9 +37,6 @@ windows-sys = { version = "0.59", default-features = false, features = [
 
 [target.'cfg(loom)'.dev-dependencies]
 loom = "0.7"
-
-[lib]
-name = "elymalloc_core"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }

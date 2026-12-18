@@ -1,10 +1,10 @@
 //! Kani formal verification suite and matching host unit tests.
 //!
-//! All harnesses verify shipping production code in `elymalloc-core` (layout,
+//! All harnesses verify shipping production code in `elymalloc` (layout,
 //! size classes, `Page` free-list refinement, padding/canary frame safety,
 //! `page_map`, purge/revive, `quarantine::Ring`, C17/POSIX ABI guards, plus
 //! allocator/hardware/platform/RT-quota proofs).
-//! Run with `cargo kani -p elymalloc-core`.
+//! Run with `cargo kani -p elymalloc`.
 
 mod allocator;
 mod hw;
