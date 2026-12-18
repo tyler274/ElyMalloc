@@ -1,4 +1,5 @@
 # ElyMalloc rewrite CI - does not replace C `test.yaml`.
+# macOS arm64 runs in `rewrite-macos.yaml`, outside the pull request gate.
 name: Rewrite
 
 on:
@@ -135,19 +136,6 @@ jobs:
           qemu-riscv64 -L /usr/riscv64-linux-gnu \
             -E LD_PRELOAD="$PWD/target/riscv64gc-unknown-linux-gnu/release/libmimalloc.so" \
             /tmp/mi-smoke-riscv
-
-  macos-arm64:
-    name: macOS arm64 (core + c-abi)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Tests
-        working-directory: rust
-        run: |
-          cargo test -p elymalloc --release -- --test-threads=1
-          cargo build --release -p elymalloc-c
-          cargo run -p elymalloc-harness -- c-abi
 
   windows-x64:
     name: Windows x64 (core + dll smoke)
