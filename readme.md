@@ -1,5 +1,11 @@
 # ElyMalloc
 
+<p align="center">
+  <img src="doc/elymalloc-logo.png" alt="ElyMalloc Love Elf mark" width="180">
+</p>
+
+ElyMalloc is named in the Elysia family and uses the Love Elf mark.
+
 Run `cargo add elymalloc` and follow the [Rust allocator quickstart](rust/crates/elymalloc-core/README.md).
 The [Rust workspace guide](rust/README.md) covers the separate C ABI build and test harness.
 The upstream mimalloc documentation below describes the C implementation.
