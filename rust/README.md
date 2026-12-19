@@ -1,5 +1,11 @@
 # ElyMalloc
 
+<p align="center">
+  <img src="../doc/elymalloc-logo.png" alt="ElyMalloc Love Elf mark" width="180">
+</p>
+
+ElyMalloc is named in the Elysia family and uses the Love Elf mark.
+
 Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.7.2** (`libmimalloc.so.3`, `mi_*`), plus a pure-Rust AMD VMA **3.4** drop-in.
 
 Crate rustdocs (`//!` / `///`) are the per-module source of truth. This README is the operator map (build, NixOS, harness).

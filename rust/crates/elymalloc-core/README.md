@@ -1,5 +1,11 @@
 # ElyMalloc for Rust
 
+<p align="center">
+  <img src="../../../doc/elymalloc-logo.png" alt="ElyMalloc Love Elf mark" width="180">
+</p>
+
+ElyMalloc is named in the Elysia family and uses the Love Elf mark.
+
 `elymalloc` is a `no_std` allocator with thread-local heaps and arenas.
 It implements `GlobalAlloc` without depending on Rust's `alloc` crate. On Unix
 it uses libc for OS services. It does not export a replacement C `malloc`.
