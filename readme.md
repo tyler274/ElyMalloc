@@ -1,10 +1,20 @@
+<div align="center">
+
+<img src="doc/elymalloc-logo.png" alt="ElyMalloc — Hi♪ Love Elf♥ emblem" width="220" />
+
 # ElyMalloc
 
-<p align="center">
-  <img src="doc/elymalloc-logo.png" alt="ElyMalloc Love Elf mark" width="180">
-</p>
+**Hi♪ Love Elf♥ — Hardened Pure-Rust Allocator & `mimalloc` v3.7.2 Drop-In**
 
-ElyMalloc is named in the Elysia family and uses the Love Elf mark.
+[![Allocator](https://img.shields.io/badge/core-no__std%20Rust-f4a6c6?style=for-the-badge&labelColor=3d2142)](rust/crates/elymalloc-core/README.md)
+[![Drop-in](https://img.shields.io/badge/C%20ABI-mimalloc%20v3.7.2-f5d69b?style=for-the-badge&labelColor=3d2142)](rust/README.md)
+
+<sub>**Elysian Systems Stack:** [Sprout](https://github.com/tyler274/sprout) (Hi♪ Love Elf♥) · [moss](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · [ElyLD](https://github.com/tyler274/ElyLD) (Miss Pink Elf♪) · **ElyMalloc** (Hi♪ Love Elf♥)</sub>
+
+</div>
+
+ElyMalloc is part of the Elysia-inspired systems stack and features her **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets; `doc/mimalloc-logo.png` stays unchanged).
+
 
 Run `cargo add elymalloc` and follow the [Rust allocator quickstart](rust/crates/elymalloc-core/README.md).
 The [Rust workspace guide](rust/README.md) covers the separate C ABI build and test harness.
