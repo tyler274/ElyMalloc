@@ -1,10 +1,17 @@
+<div align="center">
+
+<img src="../doc/elymalloc-logo.png" alt="ElyMalloc — Hi♪ Love Elf♥ emblem" width="200" />
+
 # ElyMalloc
 
-<p align="center">
-  <img src="../doc/elymalloc-logo.png" alt="ElyMalloc Love Elf mark" width="180">
-</p>
+**Hi♪ Love Elf♥ — Hardened Pure-Rust Allocator Workspace**
 
-ElyMalloc is named in the Elysia family and uses the Love Elf mark.
+<sub>**Elysian Systems Stack:** [Sprout](https://github.com/tyler274/sprout) · [moss](https://github.com/tyler274/moss-kernel) · [ElyLD](https://github.com/tyler274/ElyLD) · **ElyMalloc**</sub>
+
+</div>
+
+ElyMalloc features Elysia's **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets).
+
 
 Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.7.2** (`libmimalloc.so.3`, `mi_*`), plus a pure-Rust AMD VMA **3.4** drop-in.
 

@@ -1,10 +1,17 @@
+<div align="center">
+
+<img src="../../../doc/elymalloc-logo.png" alt="ElyMalloc — Hi♪ Love Elf♥ emblem" width="200" />
+
 # ElyMalloc for Rust
 
-<p align="center">
-  <img src="../../../doc/elymalloc-logo.png" alt="ElyMalloc Love Elf mark" width="180">
-</p>
+**Hi♪ Love Elf♥ — `no_std` Core Allocator**
 
-ElyMalloc is named in the Elysia family and uses the Love Elf mark.
+<sub>**Elysian Systems Stack:** [Sprout](https://github.com/tyler274/sprout) · [moss](https://github.com/tyler274/moss-kernel) · [ElyLD](https://github.com/tyler274/ElyLD) · **ElyMalloc**</sub>
+
+</div>
+
+ElyMalloc features Elysia's **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets).
+
 
 `elymalloc` is a `no_std` allocator with thread-local heaps and arenas.
 It implements `GlobalAlloc` without depending on Rust's `alloc` crate. On Unix
