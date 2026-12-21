@@ -183,6 +183,7 @@ name = "elymalloc-bench"
 version = "3.7.2"
 dependencies = [
  "elymalloc",
+ "elymalloc-atg-bounds",
  "libc",
 ]
 
