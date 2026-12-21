@@ -6,14 +6,22 @@
 
 **Hi♪ Love Elf♥ — Hardened Pure-Rust Allocator & `mimalloc` v3.7.2 Drop-In**
 
+[![Upstream](https://img.shields.io/badge/tracks-mimalloc%20main3-c98cff?style=for-the-badge&labelColor=3d2142)](https://github.com/microsoft/mimalloc/tree/main3)
 [![Allocator](https://img.shields.io/badge/core-no__std%20Rust-f4a6c6?style=for-the-badge&labelColor=3d2142)](rust/crates/elymalloc-core/README.md)
 [![Drop-in](https://img.shields.io/badge/C%20ABI-mimalloc%20v3.7.2-f5d69b?style=for-the-badge&labelColor=3d2142)](rust/README.md)
 
-<sub>**Elysian Systems Stack:** [Sprout](https://github.com/tyler274/sprout) (Hi♪ Love Elf♥) · [moss](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · [ElyLD](https://github.com/tyler274/ElyLD) (Miss Pink Elf♪) · **ElyMalloc** (Hi♪ Love Elf♥)</sub>
+<sub>**Elysian Systems Stack:** [Elysian-Realm](https://github.com/tyler274/elysian-realm) (Hi♪ Love Elf♥) · [PhiLia093](https://github.com/tyler274/sprout) (Hi♪ Love Elf♥) · [Elysia](https://github.com/tyler274/moss-kernel) (Miss Pink Elf♪) · [ElyLD](https://github.com/tyler274/ElyLD) (Miss Pink Elf♪) · **ElyMalloc** (Hi♪ Love Elf♥)</sub>
 
 </div>
 
-ElyMalloc is part of the Elysia-inspired systems stack and features her **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets; `doc/mimalloc-logo.png` stays unchanged).
+ElyMalloc is a standalone repository in the Elysian systems stack, originally derived from
+[`microsoft/mimalloc`](https://github.com/microsoft/mimalloc) (`main3`, v3 — MIT license preserved).
+Upstream changes are monitored via a weekly read-only check in
+[`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml). The emblem faithfully
+depicts Elysia's **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets;
+`doc/mimalloc-logo.png` stays unchanged).
+*(Note: `PhiLia093` and `Elysia` repo URLs transition from `sprout` and `moss-kernel` under the
+`DAB-669` standalone cutover.)*
 
 
 Run `cargo add elymalloc` and follow the [Rust allocator quickstart](rust/crates/elymalloc-core/README.md).
