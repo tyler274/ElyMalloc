@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "GlobalAlloc malloc microbench (time + user instruction counts)"
+description = "GlobalAlloc malloc microbench and pure-safe differential ATG-bounds profiling harness"
 
 [dependencies]
+elymalloc-atg-bounds = { path = "../elymalloc-atg-bounds" }
 elymalloc-core = { package = "elymalloc", path = "../elymalloc-core" }
 libc.workspace = true
