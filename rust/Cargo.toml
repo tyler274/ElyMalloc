@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/elymalloc-core",
     "crates/elymalloc-c",
+    "crates/elymalloc-atg-bounds",
     "crates/elymalloc-wasm-smoke",
     "crates/elymalloc-leptos-smoke",
     "crates/elymalloc-harness",

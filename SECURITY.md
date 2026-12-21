@@ -1,3 +1,12 @@
+## ElyMalloc Fork Security Reporting
+
+For vulnerabilities specific to the [`tyler274/ElyMalloc`](https://github.com/tyler274/ElyMalloc)
+fork (Rust allocator crates, CI workflows, or packaging), **do not open a public GitHub issue**.
+Report privately via GitHub Security Advisories at
+[https://github.com/tyler274/ElyMalloc/security/advisories/new](https://github.com/tyler274/ElyMalloc/security/advisories/new).
+
+For vulnerabilities in upstream `microsoft/mimalloc`, follow the Microsoft policy below.
+
 <!-- BEGIN MICROSOFT SECURITY.MD V0.0.9 BLOCK -->
 
 ## Security
