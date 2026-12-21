@@ -1,0 +1,10 @@
+[package]
+name = "elymalloc-atg-bounds"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "no_std safe formal model and differential profiler for ElyMalloc AAG/ATG time, space, fragmentation, and cross-CCD cut-rank bounds"
+repository = "https://github.com/tyler274/ElyMalloc"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
