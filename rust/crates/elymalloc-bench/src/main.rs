@@ -18,9 +18,11 @@ fn n_iters() -> u32 {
         .unwrap_or(1)
 }
 
+type BenchCase = (&'static str, fn(u32));
+
 fn main() {
     let scale = n_iters();
-    let cases: &[(&str, fn(u32))] = &[
+    let cases: &[BenchCase] = &[
         ("malloc-free-16", |s| malloc_free(16, 2_000_000 / s.max(1))),
         ("malloc-free-64", |s| malloc_free(64, 2_000_000 / s.max(1))),
         ("malloc-free-1024", |s| {
