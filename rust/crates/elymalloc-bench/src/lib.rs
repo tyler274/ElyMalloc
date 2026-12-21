@@ -299,6 +299,51 @@ pub fn render_report_json(report: &DifferentialReport) -> String {
     out
 }
 
+/// Error returned by [`verify_against_baseline`] on invariant failure or metric drift.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaselineError {
+    /// Current report failed internal ATG-bounds invariants (`!all_ok`).
+    InvariantFailure,
+    /// Baseline JSON schema did not match [`REPORT_SCHEMA`].
+    SchemaMismatch,
+    /// Canonical JSON output drifted from the committed baseline at 1-based `line`.
+    ContentMismatch {
+        /// 1-based line number of the first divergence.
+        line: usize,
+    },
+}
+
+/// Strictly compares `report` against a committed canonical baseline JSON file.
+///
+/// Fails closed if any invariant failed, the schema mismatches, or any metric
+/// line (including `frag_bps`, `ops`, `max_op_steps`, `remote_hwm`, or line
+/// count) diverges from `expected_json`.
+pub fn verify_against_baseline(
+    report: &DifferentialReport,
+    expected_json: &str,
+) -> Result<(), BaselineError> {
+    if !report.all_ok || !report.ccd_checks_ok || !report.gf2_rank_ok {
+        return Err(BaselineError::InvariantFailure);
+    }
+    let expected = expected_json.trim();
+    if !expected.contains(&format!("\"schema\": \"{REPORT_SCHEMA}\"")) {
+        return Err(BaselineError::SchemaMismatch);
+    }
+    let actual = render_report_json(report);
+    let mut exp_lines = expected.lines();
+    let mut act_lines = actual.lines();
+    let mut line_no = 1usize;
+    loop {
+        match (exp_lines.next(), act_lines.next()) {
+            (None, None) => return Ok(()),
+            (Some(e), Some(a)) if e.trim_end() == a.trim_end() => {
+                line_no += 1;
+            }
+            _ => return Err(BaselineError::ContentMismatch { line: line_no }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +391,37 @@ mod tests {
     fn cross_ccd_and_gf2_helpers_pass() {
         assert!(verify_cross_ccd_topologies());
         assert!(verify_gf2_rank());
+    }
+
+    #[test]
+    fn committed_baseline_matches_and_detects_drift() {
+        let baseline = include_str!("../baselines/elymalloc-diff-bench-v1.json");
+        let report = run_report().expect("differential report must succeed");
+        assert_eq!(verify_against_baseline(&report, baseline), Ok(()));
+
+        let bad_schema = baseline.replace(REPORT_SCHEMA, "elymalloc-diff-bench/v999");
+        assert_eq!(
+            verify_against_baseline(&report, &bad_schema),
+            Err(BaselineError::SchemaMismatch)
+        );
+
+        let drifted = baseline.replace("\"frag_bps\": 1427", "\"frag_bps\": 1426");
+        assert!(matches!(
+            verify_against_baseline(&report, &drifted),
+            Err(BaselineError::ContentMismatch { .. })
+        ));
+
+        let truncated = &baseline[..baseline.len() / 2];
+        assert!(matches!(
+            verify_against_baseline(&report, truncated),
+            Err(BaselineError::ContentMismatch { .. })
+        ));
+
+        let mut bad_report = report;
+        bad_report.all_ok = false;
+        assert_eq!(
+            verify_against_baseline(&bad_report, baseline),
+            Err(BaselineError::InvariantFailure)
+        );
     }
 }

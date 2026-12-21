@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   bench-smoke:
-    name: Differential Benchmark Smoke
+    name: Differential Benchmark, Core Integration & AAG/ATG Bounds
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
@@ -22,14 +22,31 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: x86_64-unknown-none
+
+      - name: Run elymalloc-atg-bounds unit tests
+        run: cargo test --manifest-path rust/Cargo.toml -p elymalloc-atg-bounds --locked
+
+      - name: Verify elymalloc-atg-bounds no_std build
+        run: cargo check --manifest-path rust/Cargo.toml -p elymalloc-atg-bounds --no-default-features --target x86_64-unknown-none --locked
 
       - name: Run elymalloc-bench unit tests
-        run: cargo test --manifest-path rust/Cargo.toml -p elymalloc-bench --lib
+        run: cargo test --manifest-path rust/Cargo.toml -p elymalloc-bench --lib --locked
 
-      - name: Run differential benchmark smoke check
-        run: cargo run --manifest-path rust/Cargo.toml -p elymalloc-bench --bin elymalloc-diff-bench -- --check --smoke --json
+      - name: Verify differential benchmark against committed baseline
+        run: cargo run --manifest-path rust/Cargo.toml -p elymalloc-bench --bin elymalloc-diff-bench -- --check --smoke --verify-baseline rust/crates/elymalloc-bench/baselines/elymalloc-diff-bench-v1.json --json
+
+      - name: Run live elymalloc-core GlobalAlloc and relibc integration check
+        run: cargo run --manifest-path rust/Cargo.toml -p elymalloc-bench --bin elymalloc-core-integration -- --check --json
+
+      - name: Run clippy on elymalloc-atg-bounds and elymalloc-bench
+        run: cargo clippy --manifest-path rust/Cargo.toml -p elymalloc-atg-bounds -p elymalloc-bench --all-targets --no-deps --locked -- -D warnings
 
       - name: Check rustdoc
         env:
           RUSTDOCFLAGS: -D warnings -D rustdoc::broken_intra_doc_links
-        run: cargo doc --manifest-path rust/Cargo.toml --no-deps -p elymalloc-bench
+        run: cargo doc --manifest-path rust/Cargo.toml --no-deps -p elymalloc-atg-bounds -p elymalloc-bench --locked
+
+      - name: Run TCB unsafe audit
+        run: ./rust/tests/tcb-unsafe-audit.sh

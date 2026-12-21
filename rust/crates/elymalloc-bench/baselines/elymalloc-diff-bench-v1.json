@@ -1,0 +1,14 @@
+{
+  "schema": "elymalloc-diff-bench/v1",
+  "all_ok": true,
+  "ccd_checks_ok": true,
+  "gf2_rank_ok": true,
+  "workloads": [
+    {"workload": "arena_baseline", "domain": "kernel", "allocs": 16, "total_bytes": 39088, "peak_bytes": 39088, "frag_bps": 1427, "remote_hwm": 8, "remote_cap": 16, "overflow_rejected": false, "max_op_steps": 16, "ops": 109, "ccd_cut_rank": 2, "conserved": true, "ok": true},
+    {"workload": "arena_baseline", "domain": "userspace-relibc", "allocs": 16, "total_bytes": 39088, "peak_bytes": 39088, "frag_bps": 1427, "remote_hwm": 8, "remote_cap": 64, "overflow_rejected": false, "max_op_steps": 16, "ops": 109, "ccd_cut_rank": 2, "conserved": true, "ok": true},
+    {"workload": "slab_burst", "domain": "kernel", "allocs": 16, "total_bytes": 904, "peak_bytes": 904, "frag_bps": 0, "remote_hwm": 8, "remote_cap": 16, "overflow_rejected": false, "max_op_steps": 16, "ops": 101, "ccd_cut_rank": 2, "conserved": true, "ok": true},
+    {"workload": "slab_burst", "domain": "userspace-relibc", "allocs": 16, "total_bytes": 904, "peak_bytes": 904, "frag_bps": 0, "remote_hwm": 8, "remote_cap": 64, "overflow_rejected": false, "max_op_steps": 16, "ops": 101, "ccd_cut_rank": 2, "conserved": true, "ok": true},
+    {"workload": "quarantine_pressure", "domain": "kernel", "allocs": 17, "total_bytes": 3232, "peak_bytes": 3232, "frag_bps": 0, "remote_hwm": 16, "remote_cap": 16, "overflow_rejected": true, "max_op_steps": 16, "ops": 124, "ccd_cut_rank": 2, "conserved": true, "ok": true},
+    {"workload": "quarantine_pressure", "domain": "userspace-relibc", "allocs": 65, "total_bytes": 12832, "peak_bytes": 12832, "frag_bps": 0, "remote_hwm": 64, "remote_cap": 64, "overflow_rejected": true, "max_op_steps": 16, "ops": 436, "ccd_cut_rank": 2, "conserved": true, "ok": true}
+  ]
+}
