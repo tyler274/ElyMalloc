@@ -1,0 +1,39 @@
+name: Upstream Sync Check
+
+on:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Fetch upstream and summarize delta
+        run: |
+          set -euo pipefail
+          git remote add upstream https://github.com/microsoft/mimalloc.git
+          git fetch --no-tags upstream main3
+          AHEAD="$(git rev-list --count HEAD..upstream/main3)"
+          BEHIND="$(git rev-list --count upstream/main3..HEAD)"
+          {
+            echo "## Upstream Sync Report (\`microsoft/mimalloc\` \`main3\`)"
+            echo ""
+            echo "- Upstream commits not in \`main3\`: **${AHEAD}**"
+            echo "- Local commits ahead of upstream \`main3\`: **${BEHIND}**"
+            if [ "${AHEAD}" -gt 0 ]; then
+              echo ""
+              echo "### Latest Upstream Commits"
+              echo '```'
+              git log --oneline -n 20 HEAD..upstream/main3
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
