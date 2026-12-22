@@ -2312,13 +2312,15 @@ pub unsafe extern "C" fn mi_arenas_purge() {
 }
 
 #[no_mangle]
+#[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_set(option: i32, value: libc::c_long) {
-    elymalloc_core::mi_options::set(option, value);
+    elymalloc_core::mi_options::set(option, value as i64);
 }
 
 #[no_mangle]
+#[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_set_default(option: i32, value: libc::c_long) {
-    elymalloc_core::mi_options::set(option, value);
+    elymalloc_core::mi_options::set(option, value as i64);
 }
 
 #[no_mangle]
@@ -2351,12 +2353,13 @@ pub unsafe extern "C" fn mi_option_get(option: i32) -> libc::c_long {
 }
 
 #[no_mangle]
+#[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_get_clamp(
     option: i32,
     min: libc::c_long,
     max: libc::c_long,
 ) -> libc::c_long {
-    elymalloc_core::mi_options::clamp(option, min, max) as libc::c_long
+    elymalloc_core::mi_options::clamp(option, min as i64, max as i64) as libc::c_long
 }
 
 #[no_mangle]
