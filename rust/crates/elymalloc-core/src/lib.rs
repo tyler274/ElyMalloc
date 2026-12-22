@@ -698,7 +698,7 @@ mod tests {
     #[test]
     fn strdup_roundtrip() {
         unsafe {
-            let s = b"hello mimalloc\0".as_ptr() as *const core::ffi::c_char;
+            let s = c"hello mimalloc".as_ptr();
             let d = alloc::strdup(s);
             assert!(!d.is_null());
             let mut i = 0;

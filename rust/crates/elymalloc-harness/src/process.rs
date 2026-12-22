@@ -299,6 +299,44 @@ pub fn check_glibc_cdylib_preload(so: &Path) -> Result<()> {
     .map_err(|e| anyhow::anyhow!("{}: {e}", so.display()))
 }
 
+pub fn write_all(path: &Path, data: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(data.as_bytes())?;
+    Ok(())
+}
+
+pub fn append_line(path: &Path, line: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{line}")?;
+    Ok(())
+}
+
+pub fn run_ok(
+    program: impl AsRef<OsStr>,
+    args: &[&str],
+    extra_env: &[(&str, OsString)],
+) -> Result<()> {
+    let mut cmd = Command::new(program.as_ref());
+    cmd.args(args);
+    for (k, v) in extra_env {
+        cmd.env(k, v);
+    }
+    let st = cmd.status()?;
+    if !st.success() {
+        bail!("{:?} failed with {}", program.as_ref(), status_code(st));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod soname_tests {
     use super::*;
@@ -345,42 +383,4 @@ mod soname_tests {
         let good_nm = "                 U __cxa_atexit@GLIBC_2.2.5\n";
         assert!(glibc_cdylib_preload_ok(good_d, good_nm).is_ok());
     }
-}
-
-pub fn write_all(path: &Path, data: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut f = std::fs::File::create(path)?;
-    f.write_all(data.as_bytes())?;
-    Ok(())
-}
-
-pub fn append_line(path: &Path, line: &str) -> Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
-    writeln!(f, "{line}")?;
-    Ok(())
-}
-
-pub fn run_ok(
-    program: impl AsRef<OsStr>,
-    args: &[&str],
-    extra_env: &[(&str, OsString)],
-) -> Result<()> {
-    let mut cmd = Command::new(program.as_ref());
-    cmd.args(args);
-    for (k, v) in extra_env {
-        cmd.env(k, v);
-    }
-    let st = cmd.status()?;
-    if !st.success() {
-        bail!("{:?} failed with {}", program.as_ref(), status_code(st));
-    }
-    Ok(())
 }

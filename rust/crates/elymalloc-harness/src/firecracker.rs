@@ -70,7 +70,10 @@ pub fn validate_suites(suites: &str) -> Result<()> {
     }
     for s in suites.split(',') {
         if !KNOWN_SUITES.contains(&s) {
-            bail!("unknown guest suite {s:?} (known: {})", KNOWN_SUITES.join(","));
+            bail!(
+                "unknown guest suite {s:?} (known: {})",
+                KNOWN_SUITES.join(",")
+            );
         }
     }
     Ok(())
@@ -164,7 +167,11 @@ fn nix_build(attr: &str) -> Result<PathBuf> {
 }
 
 fn guest_dir(args: &FcArgs, browsers: bool) -> Result<PathBuf> {
-    if let Some(g) = args.guest.clone().or_else(|| std::env::var_os("FC_GUEST").map(PathBuf::from)) {
+    if let Some(g) = args
+        .guest
+        .clone()
+        .or_else(|| std::env::var_os("FC_GUEST").map(PathBuf::from))
+    {
         return Ok(g);
     }
     let attr = if browsers {
@@ -219,7 +226,10 @@ pub fn run(args: FcArgs) -> Result<i32> {
         }
     });
     validate_suites(&suites)?;
-    let guest = guest_dir(&args, browsers || suites.split(',').any(|s| s == "browsers"))?;
+    let guest = guest_dir(
+        &args,
+        browsers || suites.split(',').any(|s| s == "browsers"),
+    )?;
     let resolve = |name: &str| -> Result<PathBuf> {
         let p = guest.join(name);
         p.canonicalize()
@@ -264,7 +274,11 @@ pub fn run(args: FcArgs) -> Result<i32> {
         let mut all = String::new();
         let mut r = BufReader::new(out);
         let mut buf = Vec::new();
-        while r.read_until(b'\n', &mut buf).map(|n| n > 0).unwrap_or(false) {
+        while r
+            .read_until(b'\n', &mut buf)
+            .map(|n| n > 0)
+            .unwrap_or(false)
+        {
             let line = String::from_utf8_lossy(&buf).into_owned();
             print!("{line}");
             let _ = std::io::stdout().flush();
@@ -360,7 +374,10 @@ mod tests {
     #[test]
     fn sentinel_zero_and_nonzero() {
         assert_eq!(parse_sentinel("boot\nELYMALLOC_FC_EXIT=0\n"), Some(0));
-        assert_eq!(parse_sentinel("x\r\nELYMALLOC_FC_EXIT=17\r\n[  1.0] reboot: Restarting system\r\n"), Some(17));
+        assert_eq!(
+            parse_sentinel("x\r\nELYMALLOC_FC_EXIT=17\r\n[  1.0] reboot: Restarting system\r\n"),
+            Some(17)
+        );
     }
 
     #[test]

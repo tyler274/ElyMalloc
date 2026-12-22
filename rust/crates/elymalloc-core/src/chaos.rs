@@ -228,9 +228,9 @@ impl Heap {
             n = crate::align_up(n.max(1), align);
         }
         let tag = self.tag();
-        let p = if n % align == 0 {
+        let p = if n.is_multiple_of(align) {
             let q = alloc::aligned_alloc(align, n);
-            if q.is_null() && n % align == 0 && align.is_power_of_two() {
+            if q.is_null() && n.is_multiple_of(align) && align.is_power_of_two() {
                 panic!("aligned_alloc({align}, {n}) null");
             }
             q
@@ -375,7 +375,7 @@ fn prop_bin_for_size_random() {
     for _ in 0..4_000 {
         let sz = rng.usize(0, 64 * 1024);
         let b = bin::bin_for_size(sz);
-        assert!(b >= 1 && b <= BIN_HUGE, "size {sz} bin {b}");
+        assert!((1..=BIN_HUGE).contains(&b), "size {sz} bin {b}");
         if sz >= prev_sz {
             assert!(b >= prev_bin, "mono {prev_sz}->{prev_bin} {sz}->{b}");
         }
@@ -485,7 +485,7 @@ fn prop_bin_for_size_exhaustive_small() {
     let mut prev = 0usize;
     for sz in 0..=8_192 {
         let b = bin::bin_for_size(sz);
-        assert!(b >= 1 && b <= BIN_HUGE, "size {sz} bin {b}");
+        assert!((1..=BIN_HUGE).contains(&b), "size {sz} bin {b}");
         assert!(b >= prev, "bin_for_size not monotone at {sz}");
         prev = b;
         let gs = alloc::good_size(sz.max(1));
@@ -747,7 +747,7 @@ fn chaos_multithreaded_fork() {
                             alloc::free(p);
                         }
                     }
-                    if it % 16 == 0 {
+                    if it.is_multiple_of(16) {
                         let h = crate::heap_new();
                         if !h.is_null() {
                             let hp = crate::heap_malloc(h, 256);

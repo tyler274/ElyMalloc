@@ -397,15 +397,12 @@ type GetNewHandler = unsafe extern "C" fn() -> Option<NewHandler>;
 unsafe fn cxx_get_new_handler() -> Option<NewHandler> {
     #[cfg(unix)]
     {
-        let p = libc::dlsym(
-            libc::RTLD_DEFAULT,
-            b"_ZSt15get_new_handlerv\0".as_ptr() as *const libc::c_char,
-        );
+        let p = libc::dlsym(libc::RTLD_DEFAULT, c"_ZSt15get_new_handlerv".as_ptr());
         if p.is_null() {
             return None;
         }
         let getter: GetNewHandler = core::mem::transmute(p);
-        return getter();
+        getter()
     }
     #[cfg(not(unix))]
     None
@@ -1046,7 +1043,10 @@ pub unsafe extern "C" fn mi_check_owned(p: *const c_void) -> bool {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn mi_heap_set_numa_affinity(heap: *mut elymalloc_core::Heap, numa_node: i32) {
+pub unsafe extern "C" fn mi_heap_set_numa_affinity(
+    heap: *mut elymalloc_core::Heap,
+    numa_node: i32,
+) {
     elymalloc_core::heap_set_numa_affinity(heap, numa_node);
 }
 
@@ -1641,7 +1641,6 @@ pub unsafe extern "C" fn mi_process_info(
         if !page_faults.is_null() {
             *page_faults = faults;
         }
-        return;
     }
     #[cfg(not(unix))]
     {
@@ -1690,8 +1689,8 @@ pub unsafe extern "C" fn mi_process_info_print_out(out: *mut c_void, arg: *mut c
     libc::snprintf(
         buf.as_mut_ptr(),
         buf.len(),
-        b"elapsed: %zu ms, user: %zu ms, sys: %zu ms, rss: %zu, peak rss: %zu, page faults: %zu\n\0"
-            .as_ptr() as *const libc::c_char,
+        c"elapsed: %zu ms, user: %zu ms, sys: %zu ms, rss: %zu, peak rss: %zu, page faults: %zu\n"
+            .as_ptr(),
         elapsed,
         user,
         sys,
@@ -1708,7 +1707,7 @@ pub unsafe extern "C" fn mi_options_print_out(out: *mut c_void, arg: *mut c_void
     libc::snprintf(
         buf.as_mut_ptr(),
         buf.len(),
-        b"v%i.%i.%i (rust rewrite)\n\0".as_ptr() as *const libc::c_char,
+        c"v%i.%i.%i (rust rewrite)\n".as_ptr(),
         elymalloc_core::MI_MALLOC_VERSION / 10000,
         (elymalloc_core::MI_MALLOC_VERSION % 10000) / 100,
         elymalloc_core::MI_MALLOC_VERSION % 100,
@@ -1726,7 +1725,7 @@ pub unsafe extern "C" fn mi_options_print_out(out: *mut c_void, arg: *mut c_void
         libc::snprintf(
             buf.as_mut_ptr(),
             buf.len(),
-            b"option '%s': %ld\n\0".as_ptr() as *const libc::c_char,
+            c"option '%s': %ld\n".as_ptr(),
             namebuf.as_ptr(),
             elymalloc_core::mi_options::get(i as i32) as libc::c_long,
         );
@@ -1833,7 +1832,7 @@ pub unsafe extern "C" fn mi_heap_realpath(
         if r.is_null() {
             return core::ptr::null_mut();
         }
-        return mi_heap_strdup(heap, buf.as_ptr());
+        mi_heap_strdup(heap, buf.as_ptr())
     }
     #[cfg(not(unix))]
     {
@@ -2070,10 +2069,10 @@ pub unsafe extern "C" fn mi_heap_realloc_aligned_at(
         return mi_heap_malloc_aligned_at(heap, newsize, alignment, offset);
     }
     let old = mi::usable_size(p as *const u8);
-    let aligned_ok = if offset % alignment == 0 {
-        (p as usize) % alignment == 0
+    let aligned_ok = if offset.is_multiple_of(alignment) {
+        (p as usize).is_multiple_of(alignment)
     } else {
-        (p as usize).wrapping_add(offset) % alignment == 0
+        (p as usize).wrapping_add(offset).is_multiple_of(alignment)
     };
     if old >= newsize && aligned_ok {
         return p;
@@ -2208,8 +2207,8 @@ unsafe fn print_stats(stats: &elymalloc_core::Stats, out: *mut c_void, arg: *mut
     libc::snprintf(
         buf.as_mut_ptr(),
         buf.len(),
-        b"mimalloc: pages current %lld peak %lld total %lld, malloc current %lld peak %lld count %lld\n\0"
-            .as_ptr() as *const libc::c_char,
+        c"mimalloc: pages current %lld peak %lld total %lld, malloc current %lld peak %lld count %lld\n"
+            .as_ptr(),
         stats.pages.current as libc::c_longlong,
         stats.pages.peak as libc::c_longlong,
         stats.pages.total as libc::c_longlong,
@@ -2263,20 +2262,20 @@ struct ArenaPrintCtx {
 unsafe extern "C" fn arena_print_visitor(a: *mut elymalloc_core::Arena, arg: *mut c_void) -> bool {
     let ctx = &mut *(arg as *mut ArenaPrintCtx);
     let exclusive = if (*a).exclusive {
-        b", exclusive\0".as_ptr()
+        c", exclusive".as_ptr() as *const u8
     } else {
-        b"\0".as_ptr()
+        c"".as_ptr() as *const u8
     };
     let owned = if (*a).owned {
-        b", owned\0".as_ptr()
+        c", owned".as_ptr() as *const u8
     } else {
-        b"\0".as_ptr()
+        c"".as_ptr() as *const u8
     };
     let mut buf = [0 as libc::c_char; 256];
     libc::snprintf(
         buf.as_mut_ptr(),
         buf.len(),
-        b"arena %zu at %p: %zu bytes%s%s, numa: %i\n\0".as_ptr() as *const libc::c_char,
+        c"arena %zu at %p: %zu bytes%s%s, numa: %i\n".as_ptr(),
         ctx.n,
         a,
         (*a).size,
@@ -2313,11 +2312,13 @@ pub unsafe extern "C" fn mi_arenas_purge() {
 }
 
 #[no_mangle]
+#[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_set(option: i32, value: libc::c_long) {
     elymalloc_core::mi_options::set(option, value as i64);
 }
 
 #[no_mangle]
+#[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_set_default(option: i32, value: libc::c_long) {
     elymalloc_core::mi_options::set(option, value as i64);
 }
@@ -2352,6 +2353,7 @@ pub unsafe extern "C" fn mi_option_get(option: i32) -> libc::c_long {
 }
 
 #[no_mangle]
+#[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_get_clamp(
     option: i32,
     min: libc::c_long,
@@ -2587,8 +2589,8 @@ unsafe fn stats_as_json(
     let n = libc::snprintf(
         tmp.as_mut_ptr(),
         tmp.len(),
-        b"{\"stat_version\":%zu,\"mimalloc_version\":%d,\"pages\":{\"current\":%lld,\"peak\":%lld,\"total\":%lld}}\n\0"
-            .as_ptr() as *const libc::c_char,
+        c"{\"stat_version\":%zu,\"mimalloc_version\":%d,\"pages\":{\"current\":%lld,\"peak\":%lld,\"total\":%lld}}\n"
+            .as_ptr(),
         (*stats).version,
         elymalloc_core::MI_MALLOC_VERSION,
         (*stats).pages.current as libc::c_longlong,

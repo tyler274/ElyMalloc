@@ -171,6 +171,7 @@ pub unsafe fn add_current_thread(id: SubprocId) {
     CURRENT_SLOT.set_non_null(NonNull::new(s));
 }
 
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn is_valid(s: *const Subproc) -> bool {
     !s.is_null() && unsafe { (*s).magic == SUBPROC_MAGIC }
 }

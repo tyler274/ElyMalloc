@@ -128,7 +128,7 @@ pub unsafe fn eq_filled(p: *const u8, byte: u8, n: usize) -> bool {
     }
     #[cfg(all(target_arch = "x86_64", target_feature = "sse2", not(any(kani, miri))))]
     {
-        return eq_filled_x86(p, byte, n);
+        eq_filled_x86(p, byte, n)
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon", not(any(kani, miri))))]
     {

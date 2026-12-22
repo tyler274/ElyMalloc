@@ -55,7 +55,7 @@ mod tests {
     fn bin_for_size_in_range() {
         for size in 0..=4096 {
             let b = bin::bin_for_size(size);
-            assert!(b >= 1 && b <= BIN_HUGE, "size {size} -> bin {b}");
+            assert!((1..=BIN_HUGE).contains(&b), "size {size} -> bin {b}");
         }
     }
 

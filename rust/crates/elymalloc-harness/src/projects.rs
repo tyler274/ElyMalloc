@@ -88,6 +88,7 @@ fn cache_dir() -> PathBuf {
     rust_root().join("target/project-suites")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run_under_alloc(
     so: Option<&Path>,
     work: &Path,

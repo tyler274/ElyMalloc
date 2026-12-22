@@ -320,6 +320,7 @@ pub(crate) unsafe fn flush_quarantine() {
 }
 
 /// Byte-precise user size from the padding trailer (`mi_usable_size`).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn usable_size(p: *const u8) -> usize {
     unsafe {
         if p.is_null() {
@@ -335,6 +336,7 @@ pub fn usable_size(p: *const u8) -> usize {
 }
 
 /// Allocated block size (`mi_allocated_size`).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn allocated_size(p: *const u8) -> usize {
     unsafe {
         if p.is_null() {
@@ -544,7 +546,7 @@ pub unsafe fn free_size(p: *mut u8, size: usize) {
 
 /// Like [`free_size`], also `EINVAL` if `p` is not `alignment`-aligned.
 pub unsafe fn free_size_aligned(p: *mut u8, size: usize, alignment: usize) {
-    if !p.is_null() && alignment != 0 && ptrx::addr_mut(p) % alignment != 0 {
+    if !p.is_null() && alignment != 0 && !ptrx::addr_mut(p).is_multiple_of(alignment) {
         os::einval();
     }
     free_size(p, size);
@@ -562,7 +564,7 @@ pub unsafe fn malloc_aligned_at(size: usize, align: usize, offset: usize) -> *mu
         os::einval();
         return ptr::null_mut();
     }
-    if offset % align == 0 {
+    if offset.is_multiple_of(align) {
         return malloc_aligned(size, align);
     }
     if tls::is_thread_done() {
@@ -664,10 +666,10 @@ pub unsafe fn rezalloc_aligned_at_sized(
     }
     let usable = usable_size(p as *const u8);
     let old = oldsize.min(usable);
-    let aligned_ok = if offset % align == 0 {
-        ptrx::addr_mut(p) % align == 0
+    let aligned_ok = if offset.is_multiple_of(align) {
+        ptrx::addr_mut(p).is_multiple_of(align)
     } else {
-        ptrx::addr_mut(p).wrapping_add(offset) % align == 0
+        ptrx::addr_mut(p).wrapping_add(offset).is_multiple_of(align)
     };
     let page = page_map::get(p);
     let cur_heap = if tls::is_thread_done() {
@@ -676,14 +678,17 @@ pub unsafe fn rezalloc_aligned_at_sized(
         heap::theap_get_heap(tls::default_theap())
     };
     let same_heap = heap::heap_of(p as *const u8) == cur_heap;
-    if same_heap && aligned_ok && !page.is_null() && (*page).magic == PAGE_MAGIC {
-        if page::realloc_is_in_place(page, usable, newsize) {
-            if newsize > old && usable > old {
-                mem::fill(p.add(old), 0, usable - old);
-            }
-            page::shrink_in_place(page, p, newsize, usable);
-            return p;
+    if same_heap
+        && aligned_ok
+        && !page.is_null()
+        && (*page).magic == PAGE_MAGIC
+        && page::realloc_is_in_place(page, usable, newsize)
+    {
+        if newsize > old && usable > old {
+            mem::fill(p.add(old), 0, usable - old);
         }
+        page::shrink_in_place(page, p, newsize, usable);
+        return p;
     }
     let q = malloc_aligned_at(newsize, align, offset);
     if q.is_null() {
@@ -752,7 +757,7 @@ pub unsafe fn realloc_aligned(p: *mut u8, newsize: usize, align: usize) -> *mut 
         heap::theap_get_heap(tls::default_theap())
     };
     let same_heap = heap::heap_of(p as *const u8) == cur_heap;
-    let aligned_ok = ptrx::addr_mut(p) % align == 0;
+    let aligned_ok = ptrx::addr_mut(p).is_multiple_of(align);
     if same_heap && aligned_ok && !page.is_null() && (*page).magic == PAGE_MAGIC {
         if page::realloc_is_in_place(page, usable, newsize) {
             page::shrink_in_place(page, p, newsize, usable);
@@ -932,6 +937,7 @@ pub unsafe fn reserve_os_memory_ex(
 }
 
 /// `mi_manage_os_memory_ex`: wrap an existing mapping as an arena (not owned).
+#[allow(clippy::too_many_arguments)]
 pub unsafe fn manage_os_memory_ex(
     start: *mut u8,
     size: usize,

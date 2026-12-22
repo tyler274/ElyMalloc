@@ -19,7 +19,7 @@ pub const fn block_align(block_size: usize) -> usize {
     if block_size == 0 {
         return 16;
     }
-    let po2 = block_size & block_size.wrapping_neg();
+    let po2 = block_size.isolate_lowest_one();
     if po2 < 16 {
         16
     } else {
@@ -66,7 +66,7 @@ pub fn is_block_start(area: usize, len: usize, bs: usize, addr: usize) -> bool {
     if bs.is_power_of_two() {
         (diff & (bs - 1)) == 0
     } else {
-        diff % bs == 0
+        diff.is_multiple_of(bs)
     }
 }
 

@@ -480,6 +480,7 @@ unsafe fn meta_alloc() -> *mut Arena {
 }
 
 #[inline]
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn is_valid(a: *const Arena) -> bool {
     // SAFETY: Caller passes a null or valid `Arena` metadata pointer; we check
     // non-null before reading the `magic` tag.
@@ -644,7 +645,7 @@ impl Arena {
         }
         let size = align_up(size.max(SLICE_SIZE), SLICE_SIZE);
         let allow_large = allow_large && commit;
-        let large_fit = size % os::LARGE_OS_PAGE_SIZE == 0;
+        let large_fit = size.is_multiple_of(os::LARGE_OS_PAGE_SIZE);
         if allow_large
             && large_fit
             && crate::options::is_enabled(crate::options::OPTION_ALLOW_LARGE_OS_PAGES)
@@ -845,6 +846,7 @@ pub unsafe fn alloc(arena: *mut Arena, size: usize, align: usize) -> *mut u8 {
 }
 
 /// True if `p` lies in `[base, base+size)`.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn contains(arena: *const Arena, p: *const u8) -> bool {
     if !is_valid(arena) || p.is_null() {
         return false;
@@ -857,6 +859,7 @@ pub fn contains(arena: *const Arena, p: *const u8) -> bool {
 }
 
 /// Base pointer and size (`mi_arena_area`).
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub fn area(arena: *const Arena, size_out: *mut usize) -> *mut u8 {
     if !is_valid(arena) {
         if !size_out.is_null() {

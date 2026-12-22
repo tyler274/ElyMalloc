@@ -173,16 +173,16 @@ pub fn init() {
             os::abort();
         };
         let raw = map.as_ptr();
-        match L1.compare_exchange(
-            ptr::null_mut(),
-            raw as *mut AtomicPtr<u8>,
-            Ordering::Release,
-            Ordering::Acquire,
-        ) {
-            Ok(_) => {
-                let _ = map.leak();
-            }
-            Err(_) => {}
+        if L1
+            .compare_exchange(
+                ptr::null_mut(),
+                raw as *mut AtomicPtr<u8>,
+                Ordering::Release,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            let _ = map.leak();
         }
     }
 }
