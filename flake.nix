@@ -251,6 +251,7 @@
               pkgs.jemalloc
               pkgs.pkgsMusl.stdenv.cc
               pkgs.hyperfine
+              pkgs.jq
               pkgs.perf
               pkgs.kani
               elyos-formal.packages.${system}.lean4
