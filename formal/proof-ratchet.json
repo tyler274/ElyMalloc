@@ -1,0 +1,8 @@
+{
+  "schema": "elymalloc-proof-ratchet/v1",
+  "verus_proof_fns": 8,
+  "kani_harnesses": 52,
+  "loom_tests": 14,
+  "max_verus_escapes": 0,
+  "max_kani_assumes": 47
+}
