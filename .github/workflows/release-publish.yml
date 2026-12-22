@@ -68,14 +68,24 @@ jobs:
         env:
           RUSTDOCFLAGS: "-D warnings -D rustdoc::broken_intra_doc_links"
         run: |
-          cargo doc --no-deps -p elymalloc
-          cargo test --doc -p elymalloc
-      - name: Dry-run package publish
+          for crate in elymalloc elymalloc-atg-bounds vma-core; do
+            cargo doc --no-deps -p "$crate"
+            cargo test --doc -p "$crate"
+          done
+      - name: Dry-run package publish (topological order)
         working-directory: rust
-        run: cargo publish --dry-run -p elymalloc
+        run: |
+          for crate in elymalloc elymalloc-atg-bounds vma-core; do
+            cargo publish --dry-run -p "$crate"
+          done
+          # C-ABI cdylib/staticlib crates are #![no_std] and rely on panic=abort
+          # during standalone tarball verification.
+          for crate in elymalloc-c vma-c; do
+            RUSTFLAGS="-C panic=abort" cargo publish --dry-run -p "$crate"
+          done
 
   publish:
-    name: Publish elymalloc to crates.io
+    name: Publish ElyMalloc crates to crates.io (topological order)
     needs: verify
     if: github.event_name == 'release' && github.event.action == 'published'
     runs-on: ubuntu-latest
@@ -104,8 +114,35 @@ jobs:
         id: crates-auth
         if: steps.token-check.outputs.use_oidc == 'true'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      - name: Publish to crates.io
+      - name: Publish all 5 crates in topological order
         working-directory: rust
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates-auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish -p elymalloc
+        run: |
+          set -euo pipefail
+          for entry in \
+            "elymalloc:3.7.2" \
+            "elymalloc-atg-bounds:3.7.2" \
+            "vma-core:3.4.0" \
+            "elymalloc-c:3.7.2" \
+            "vma-c:3.4.0"
+          do
+            crate="${entry%%:*}"
+            version="${entry##*:}"
+            status="$(curl -s -o /dev/null -w '%{http_code}' \
+              -A 'elymalloc-release-publish' \
+              "https://crates.io/api/v1/crates/${crate}/${version}")"
+            if [ "$status" = "200" ]; then
+              echo "SKIP ${crate} ${version} (already published on crates.io)"
+              continue
+            fi
+            echo "PUBLISH ${crate} ${version} (crates.io status=${status})"
+            if [ "$crate" = "elymalloc-c" ] || [ "$crate" = "vma-c" ]; then
+              RUSTFLAGS="-C panic=abort" cargo publish -p "$crate"
+            else
+              cargo publish -p "$crate"
+            fi
+            if [ "$crate" = "elymalloc" ] || [ "$crate" = "vma-core" ]; then
+              sleep 15
+            fi
+          done
