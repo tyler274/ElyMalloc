@@ -34,6 +34,35 @@ jobs:
           else
             python3 -W error -B scripts/check-semver.py --manifest rust/crates/elymalloc-core/Cargo.toml --workspace-root rust
           fi
+      - name: Verify publishable crate READMEs (present, non-empty, zero em dashes)
+        run: |
+          python3 -W error -B - <<'PY'
+          from pathlib import Path
+          import sys
+
+          crates = [
+              "rust/crates/elymalloc-core",
+              "rust/crates/elymalloc-c",
+              "rust/crates/elymalloc-atg-bounds",
+              "rust/crates/vma-core",
+              "rust/crates/vma-c",
+          ]
+          bad = []
+          for c in crates:
+              toml = Path(c) / "Cargo.toml"
+              readme = Path(c) / "README.md"
+              if 'readme = "README.md"' not in toml.read_text(encoding="utf-8"):
+                  bad.append(f"{toml}: missing readme = \"README.md\"")
+              if not readme.is_file() or not readme.read_text(encoding="utf-8").strip():
+                  bad.append(f"{readme}: missing or empty")
+              elif "\u2014" in readme.read_text(encoding="utf-8"):
+                  bad.append(f"{readme}: contains Unicode em dash (U+2014)")
+          if bad:
+              for msg in bad:
+                  print(msg, file=sys.stderr)
+              sys.exit(1)
+          print(f"README_GATE_OK count={len(crates)}")
+          PY
       - name: Verify RustDocs and doc-tests
         working-directory: rust
         env:

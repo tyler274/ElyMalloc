@@ -4,6 +4,8 @@ version = "3.4.0"
 edition.workspace = true
 license.workspace = true
 description = "Rust Vulkan Memory Allocator matching AMD VMA 3.4 C ABI"
+repository = "https://github.com/tyler274/ElyMalloc"
+readme = "README.md"
 
 [lib]
 name = "vma_core"

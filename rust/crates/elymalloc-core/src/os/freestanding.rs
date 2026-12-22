@@ -1,7 +1,7 @@
 //! Freestanding `no_std` platform backend for `*-unknown-uefi` and `*-unknown-none`.
 //!
 //! Zero `std` and zero `libc` dependencies. Firmware (UEFI BootServices in
-//! TYL-145) or bare-metal kernels (Moss kernel VMM/PMM in TYL-146) register a
+//! TYL-145) or bare-metal kernels (Elysia kernel VMM/PMM in TYL-146) register a
 //! static [`FreestandingHooks`] table once at early boot via [`install_hooks`].
 //! Before hooks are installed, page allocation cleanly fails with null (OOM)
 //! rather than invoking nonexistent OS syscalls.

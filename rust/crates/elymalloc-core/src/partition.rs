@@ -46,7 +46,7 @@ impl PartitionId {
     }
 }
 
-/// Per-partition telemetry snapshot for Moss-RT Health Monitor (`all_partition_stats`).
+/// Per-partition telemetry snapshot for Elysia-RT Health Monitor (`all_partition_stats`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartitionStats {
     /// Partition slot identifier (including active/last generation).
