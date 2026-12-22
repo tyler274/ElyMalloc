@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="../../../doc/elymalloc-logo.png" alt="ElyMalloc — Hi♪ Love Elf♥ emblem" width="200" />
+<img src="../../../doc/elymalloc-logo.png" alt="ElyMalloc: Hi♪ Love Elf♥ emblem" width="200" />
 
 # ElyMalloc for Rust
 
-**Hi♪ Love Elf♥ — `no_std` Core Allocator**
+**Hi♪ Love Elf♥: `no_std` Core Allocator**
 
 <sub>**Elysian Systems Stack:** [PhiLia093](https://github.com/tyler274/PhiLia093) · [Elysia](https://github.com/tyler274/Elysia) · [ElyLD](https://github.com/tyler274/ElyLD) · **ElyMalloc**</sub>
 
