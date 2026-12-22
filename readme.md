@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="doc/elymalloc-logo.png" alt="ElyMalloc — Hi♪ Love Elf♥ emblem" width="220" />
+<img src="doc/elymalloc-logo.png" alt="ElyMalloc: Hi♪ Love Elf♥ emblem" width="220" />
 
 # ElyMalloc
 
-**Hi♪ Love Elf♥ — Hardened Pure-Rust Allocator & `mimalloc` v3.7.2 Drop-In**
+**Hi♪ Love Elf♥: Hardened Pure-Rust Allocator & `mimalloc` v3.7.2 Drop-In**
 
 [![Upstream](https://img.shields.io/badge/tracks-mimalloc%20main3-c98cff?style=for-the-badge&labelColor=3d2142)](https://github.com/microsoft/mimalloc/tree/main3)
 [![Allocator](https://img.shields.io/badge/core-no__std%20Rust-f4a6c6?style=for-the-badge&labelColor=3d2142)](rust/crates/elymalloc-core/README.md)
@@ -15,7 +15,7 @@
 </div>
 
 ElyMalloc is a standalone repository in the Elysian systems stack, originally derived from
-[`microsoft/mimalloc`](https://github.com/microsoft/mimalloc) (`main3`, v3 — MIT license preserved).
+[`microsoft/mimalloc`](https://github.com/microsoft/mimalloc) (`main3`, v3, MIT license preserved).
 Upstream changes are monitored via a weekly read-only check in
 [`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml). The emblem faithfully
 depicts Elysia's **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets;
