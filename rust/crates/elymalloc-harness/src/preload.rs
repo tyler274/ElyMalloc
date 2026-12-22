@@ -492,7 +492,7 @@ pub fn run() -> Result<()> {
     std::fs::create_dir_all(&result_dir)?;
     write_all(&result_dir.join("all.txt"), "")?;
     write_all(&result_dir.join("mismatch.txt"), "")?;
-    let _ = _ulimit_c_zero();
+    _ulimit_c_zero();
 
     let gcc = which::which("gcc").ok();
     let gxx = which::which("g++").ok();

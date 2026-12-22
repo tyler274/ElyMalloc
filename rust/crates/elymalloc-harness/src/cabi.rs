@@ -437,12 +437,7 @@ impl ProbeRunner {
         }
     }
 
-    fn run_ok(
-        &self,
-        program: &Path,
-        args: &[&str],
-        extra_env: &[(&str, OsString)],
-    ) -> Result<()> {
+    fn run_ok(&self, program: &Path, args: &[&str], extra_env: &[(&str, OsString)]) -> Result<()> {
         let Some((bwrap, empty)) = &self.bwrap else {
             return run_ok(program, args, extra_env);
         };
@@ -966,7 +961,11 @@ mod tests {
         std::fs::write(&empty, "\n  \n").unwrap();
         std::fs::write(&comment, "# disabled\n").unwrap();
         std::fs::write(&active, "/nix/store/x/lib/libmimalloc.so\n").unwrap();
-        assert!(!host_preload_active_in(&[dir.join("missing"), empty, comment]));
+        assert!(!host_preload_active_in(&[
+            dir.join("missing"),
+            empty,
+            comment
+        ]));
         assert!(host_preload_active_in(&[active]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -986,7 +985,10 @@ mod tests {
         let sep = s.iter().position(|x| x == "--").unwrap();
         let env_pos = s.iter().position(|x| x == "--setenv").unwrap();
         assert!(env_pos < sep);
-        assert_eq!(&s[env_pos..env_pos + 3], ["--setenv", "LD_PRELOAD", "/tmp/libmimalloc.so"]);
+        assert_eq!(
+            &s[env_pos..env_pos + 3],
+            ["--setenv", "LD_PRELOAD", "/tmp/libmimalloc.so"]
+        );
         assert_eq!(&s[sep + 1..], ["/tmp/mi-cxx", "arg1"]);
     }
 }

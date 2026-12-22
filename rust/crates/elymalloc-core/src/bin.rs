@@ -28,7 +28,7 @@ const fn min_usize(a: usize, b: usize) -> usize {
 /// Words needed for `size` (C `_mi_wsize_from_size`), overflow-free for all `usize`.
 #[inline]
 pub const fn wsize_from_size(size: usize) -> usize {
-    (size / PTR_SIZE) + if (size % PTR_SIZE) != 0 { 1 } else { 0 }
+    (size / PTR_SIZE) + if !size.is_multiple_of(PTR_SIZE) { 1 } else { 0 }
 }
 
 /// C `MI_ALIGN4W`: 32-bit with 16-byte `max_align_t`.
@@ -72,7 +72,7 @@ const fn build_bin_sizes() -> [usize; BIN_COUNT] {
     // `wsize` in each `(msb, top2)` bucket so initialization is O(BIN_COUNT)
     // rather than scanning all `LARGE_MAX_OBJ_SIZE` bytes one by one.
     let mut wsize = 1usize;
-    while wsize <= 16 && wsize <= LARGE_MAX_OBJ_WSIZE {
+    while wsize <= 16 {
         let sz = wsize * PTR_SIZE;
         let bin = bin_for_size(sz);
         if bin < BIN_HUGE {
@@ -181,7 +181,7 @@ mod tests {
         // First eight word sizes map into bins 1..=8 (ALIGN2W/4W skip odd bins).
         for bytes in 1..=(8 * PTR_SIZE) {
             let bin = bin_for_size(bytes);
-            assert!(bin >= 1 && bin <= 8, "size {bytes} -> bin {bin}");
+            assert!((1..=8).contains(&bin), "size {bytes} -> bin {bin}");
             assert_eq!(bin_size(bin) % PTR_SIZE, 0);
             assert!(bin_size(bin) >= bytes);
         }

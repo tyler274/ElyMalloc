@@ -910,11 +910,7 @@ impl Page {
             return 0;
         }
         let guard = ptrx::addr(self.area) + bs - os_page;
-        if addr >= guard {
-            0
-        } else {
-            guard - addr
-        }
+        guard.saturating_sub(addr)
     }
 
     /// Safe `&self` decision for `realloc_is_in_place`.
@@ -1166,11 +1162,7 @@ pub unsafe fn usable_size(page: *mut Page, p: *const u8) -> usize {
         None => return 0,
     };
     let adjust = ptrx::addr(p) - ptrx::addr(block);
-    if adjust > full {
-        0
-    } else {
-        full - adjust
-    }
+    full.saturating_sub(adjust)
 }
 
 /// Allocated block size for `p` (`mi_allocated_size`): the underlying size

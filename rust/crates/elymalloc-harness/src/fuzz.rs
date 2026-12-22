@@ -44,7 +44,7 @@ mod tests {
 
     #[test]
     fn default_steps_is_ci_larger() {
-        assert!(DEFAULT_STEPS >= 8_192);
+        const { assert!(DEFAULT_STEPS >= 8_192) };
         assert_eq!(parse_steps(None).unwrap(), DEFAULT_STEPS);
         assert_eq!(parse_steps(Some("100")).unwrap(), 100);
         assert!(parse_steps(Some("nope")).is_err());

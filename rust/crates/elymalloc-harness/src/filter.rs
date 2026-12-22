@@ -35,10 +35,7 @@ pub fn rustc_ui_include(src: &str) -> bool {
     // HashMap Debug order is per-process (RandomState). The UI test prints
     // "Found … expected …" on the first probe even when the second order
     // matches, so stdout is not a stable oracle across two runs.
-    if src.contains("HashMap") && src.contains("check_strs") {
-        return false;
-    }
-    true
+    !(src.contains("HashMap") && src.contains("check_strs"))
 }
 
 fn directive_rest(line: &str) -> Option<&str> {

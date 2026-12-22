@@ -793,7 +793,7 @@ pub unsafe fn heap_contains(h: *const Heap, p: *const u8) -> bool {
     if p.is_null() || !heap_is_ok(h) {
         return false;
     }
-    heap_of(p) == h as *mut Heap
+    core::ptr::eq(heap_of(p), h)
 }
 
 /// `mi_is_in_heap_region`: page map has a live page for `p`.
@@ -989,9 +989,9 @@ pub unsafe fn theap_malloc_aligned(th: *mut ThreadHeap, size: usize, align: usiz
             return finish_user(th, malloc_huge(th, need.max(1), align), size);
         }
         let bs = bin::bin_size(bin);
-        if bs % align == 0 {
+        if bs.is_multiple_of(align) {
             let p = malloc_bin(th, bin);
-            if p.is_null() || (p as usize) % align == 0 {
+            if p.is_null() || (p as usize).is_multiple_of(align) {
                 return finish_user(th, p, size);
             }
             let pg = crate::page_map::get(p);
@@ -1395,7 +1395,7 @@ pub unsafe fn theap_malloc_aligned_at(
         os::einval();
         return ptr::null_mut();
     }
-    if offset % align == 0 {
+    if offset.is_multiple_of(align) {
         return theap_malloc_aligned(th, size, align);
     }
     finish_user(
@@ -1705,7 +1705,7 @@ unsafe fn visit_page_blocks(
     let mut b = (*page).local_free;
     while !b.is_null() {
         let off = (b as usize).wrapping_sub(start as usize);
-        if bs != 0 && off % bs == 0 {
+        if bs != 0 && off.is_multiple_of(bs) {
             let idx = off / bs;
             if idx < cap {
                 bm.mark_free(idx);
@@ -1995,7 +1995,7 @@ impl ThreadHeap {
     /// Safe `&self` check for whether `page` is cached as `current[bin]`.
     #[inline]
     pub fn is_current_page(&self, bin: usize, page: *const Page) -> bool {
-        bin < BIN_COUNT && self.current[bin] as *const Page == page
+        bin < BIN_COUNT && core::ptr::eq(self.current[bin], page)
     }
 
     /// Safe `&self` heartbeat increment.
