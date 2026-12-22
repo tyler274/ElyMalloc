@@ -12,6 +12,7 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    elyos-formal.url = "github:tyler274/elysian-realm?dir=nix/formal-toolchain";
   };
 
   outputs =
@@ -19,6 +20,7 @@
       self,
       nixpkgs,
       rust-overlay,
+      elyos-formal,
     }:
     let
       systems = [
@@ -251,7 +253,7 @@
               pkgs.hyperfine
               pkgs.perf
               pkgs.kani
-              pkgs.lean4
+              elyos-formal.packages.${system}.lean4
             ];
             shellHook = ''
               export JEMALLOC_SO="${pkgs.jemalloc}/lib/libjemalloc.so"
