@@ -251,6 +251,7 @@
               pkgs.hyperfine
               pkgs.perf
               pkgs.kani
+              pkgs.lean4
             ];
             shellHook = ''
               export JEMALLOC_SO="${pkgs.jemalloc}/lib/libjemalloc.so"
