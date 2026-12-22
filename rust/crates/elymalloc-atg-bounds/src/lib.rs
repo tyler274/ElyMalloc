@@ -12,6 +12,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod aag;
+
 /// Word granule matching 64-bit `mimalloc` v3.7.2 small-object alignment.
 pub const MIN_GRANULE_BYTES: usize = 8;
 
