@@ -1,6 +1,6 @@
 //! Bare-metal kernel platform backend (`--features kernel`).
 //!
-//! Targets `x86_64-unknown-none` and `aarch64-unknown-none` (e.g. `moss-kernel`)
+//! Targets `x86_64-unknown-none` and `aarch64-unknown-none` (e.g. `Elysia`)
 //! with zero external crate dependencies (`core`-only, no `std`, no `libc`).
 //!
 //! # Architecture
@@ -73,7 +73,7 @@ const _: () = {
 
 /// Strongly typed kernel VMM/PMM/SMP adapter trait.
 ///
-/// Implement this on a zero-sized kernel marker type (e.g. `struct MossVmm;`)
+/// Implement this on a zero-sized kernel marker type (e.g. `struct ElysiaVmm;`)
 /// and convert to a static hook table via [`KernelHooks::from_vmm`].
 ///
 /// # Safety

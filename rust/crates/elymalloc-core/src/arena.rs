@@ -73,7 +73,7 @@ impl Default for ArenaConfig {
     }
 }
 
-/// Per-arena health and quota telemetry snapshot for Moss-RT Health Monitor.
+/// Per-arena health and quota telemetry snapshot for Elysia-RT Health Monitor.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ArenaStats {
     /// Current live bytes charged against this arena's quota.
@@ -361,7 +361,7 @@ impl ArenaQuota {
 
     /// Zero `live_bytes` on partition warm-restart / teardown while preserving
     /// cumulative `peak_bytes`, `alloc_count`, and `quota_rejections` for
-    /// Moss-RT Health Monitor auditability (RT-M6.4).
+    /// Elysia-RT Health Monitor auditability (RT-M6.4).
     ///
     /// Returns the previous `live_bytes` count that was reclaimed.
     #[inline]

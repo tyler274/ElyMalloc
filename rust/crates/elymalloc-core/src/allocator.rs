@@ -689,7 +689,7 @@ impl ArenaAlloc {
     }
 
     /// Snapshot per-arena telemetry (`live_bytes`, `peak_bytes`, `alloc_count`,
-    /// `quota_rejections`) for Moss-RT Health Monitor.
+    /// `quota_rejections`) for Elysia-RT Health Monitor.
     #[inline]
     pub fn stats(&self) -> ArenaStats {
         // SAFETY: `self.arena` remains valid for `&self`.
