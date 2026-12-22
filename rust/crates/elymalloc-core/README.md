@@ -6,7 +6,7 @@
 
 **Hi♪ Love Elf♥ — `no_std` Core Allocator**
 
-<sub>**Elysian Systems Stack:** [Sprout](https://github.com/tyler274/sprout) · [moss](https://github.com/tyler274/moss-kernel) · [ElyLD](https://github.com/tyler274/ElyLD) · **ElyMalloc**</sub>
+<sub>**Elysian Systems Stack:** [PhiLia093](https://github.com/tyler274/PhiLia093) · [Elysia](https://github.com/tyler274/Elysia) · [ElyLD](https://github.com/tyler274/ElyLD) · **ElyMalloc**</sub>
 
 </div>
 

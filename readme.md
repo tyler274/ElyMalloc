@@ -20,8 +20,8 @@ Upstream changes are monitored via a weekly read-only check in
 [`.github/workflows/upstream-sync.yml`](.github/workflows/upstream-sync.yml). The emblem faithfully
 depicts Elysia's **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets;
 `doc/mimalloc-logo.png` stays unchanged).
-*(Note: `PhiLia093` and `Elysia` repo URLs transition from `sprout` and `moss-kernel` under the
-`DAB-669` standalone cutover.)*
+*(Note: legacy repos `tyler274/sprout` and `tyler274/moss-kernel` are archived read-only;
+active repositories are `tyler274/PhiLia093` and `tyler274/Elysia`.)*
 
 
 Run `cargo add elymalloc` and follow the [Rust allocator quickstart](rust/crates/elymalloc-core/README.md).
