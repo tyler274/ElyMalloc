@@ -8,6 +8,9 @@ on:
     branches: [main, main3]
     paths:
       - "rust/**"
+      - "formal/**"
+      - "scripts/check-proof-drift.py"
+      - "scripts/test_check_proof_drift.py"
       - "nixos/**"
       - "flake.nix"
       - ".github/workflows/rewrite.yaml"
@@ -16,6 +19,9 @@ on:
   pull_request:
     paths:
       - "rust/**"
+      - "formal/**"
+      - "scripts/check-proof-drift.py"
+      - "scripts/test_check_proof_drift.py"
       - "nixos/**"
       - "flake.nix"
       - ".github/workflows/rewrite.yaml"
@@ -39,6 +45,8 @@ jobs:
           cargo test -p elymalloc --release -- --test-threads=1
           cargo build --release -p elymalloc-c
           cargo run -p elymalloc-harness -- c-abi
+      - name: Check proof-to-code manifest and drift
+        run: python3 -W error -B scripts/test_check_proof_drift.py -v && python3 -W error -B scripts/check-proof-drift.py
 
   nostd-uefi-kernel:
     name: no_std / UEFI / Kernel (Tier 0+1)
