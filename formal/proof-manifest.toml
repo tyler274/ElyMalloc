@@ -1,0 +1,13 @@
+# Proof-to-code manifest for ElyMalloc (DAB-772).
+# Verified by scripts/check-proof-drift.py in CI.
+# binding values: "direct" | "extracted" | "model-bound"
+
+[ratchet]
+max_unbound_proofs = 0
+max_orphan_crates = 0
+
+[[entry]]
+proof = "formal/verus/elymalloc_slab_quarantine_invariants.rs"
+targets = ["rust/crates/elymalloc-core/src/secure.rs", "rust/crates/elymalloc-core/src/lib.rs"]
+symbols = ["CANARY_FREED", "align_up", "encode_canary"]
+binding = "model-bound"
