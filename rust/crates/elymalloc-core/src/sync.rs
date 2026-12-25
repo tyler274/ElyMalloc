@@ -8,14 +8,18 @@
 
 #[cfg(not(any(kani, all(test, loom))))]
 #[allow(unused_imports)]
-pub(crate) use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+pub(crate) use core::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+};
 
 #[cfg(all(test, loom))]
 #[allow(unused_imports)]
-pub(crate) use loom::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+pub(crate) use loom::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+};
 
 #[cfg(all(kani, not(all(test, loom))))]
-pub(crate) use kani_atomics::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+pub(crate) use kani_atomics::{AtomicBool, AtomicPtr, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 #[cfg(all(kani, not(all(test, loom))))]
 mod kani_atomics {
@@ -124,6 +128,7 @@ mod kani_atomics {
         };
     }
 
+    impl_kani_atomic_int!(AtomicU8, core::sync::atomic::AtomicU8, u8);
     impl_kani_atomic_int!(AtomicU64, core::sync::atomic::AtomicU64, u64);
     impl_kani_atomic_int!(AtomicUsize, core::sync::atomic::AtomicUsize, usize);
 

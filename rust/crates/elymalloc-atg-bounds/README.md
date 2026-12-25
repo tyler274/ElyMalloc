@@ -8,7 +8,7 @@ Part of the **Elysian Systems Stack**: [PhiLia093](https://github.com/tyler274/P
 
 ```toml
 [dependencies]
-elymalloc-atg-bounds = "3.8.1"
+elymalloc-atg-bounds = "3.8.2"
 ```
 
 Use the crate's pure integer model types to check allocation fragmentation (`frag_bps`), remote high-water marks, cross-CCD cut ranks, and conservation invariants across kernel and userspace profiles.

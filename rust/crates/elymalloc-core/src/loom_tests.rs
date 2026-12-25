@@ -947,3 +947,118 @@ fn loom_spinlock_acquire_release_counter_visibility() {
         assert_eq!(final_val, 2);
     });
 }
+
+/// Models `options::init()`'s exact 3-state `UNINIT -> INITING -> DONE` protocol
+/// (`DAB-1179` / `EM-1`), proving a concurrent reader taking the `Acquire` fast
+/// path can never observe uninitialized `0` for a security default option.
+#[test]
+fn loom_options_3state_init_never_observes_zero() {
+    use crate::options::{INIT_DONE, INIT_INITING, INIT_UNINIT};
+    use crate::sync::{AtomicU8, Ordering};
+    use loom::sync::atomic::AtomicI64;
+
+    loom::model(|| {
+        let state = Arc::new(AtomicU8::new(INIT_UNINIT));
+        let mte_opt = Arc::new(AtomicI64::new(0));
+        let purge_opt = Arc::new(AtomicI64::new(0));
+        let init_runs = Arc::new(loom::sync::atomic::AtomicUsize::new(0));
+
+        let run_init = |st: &AtomicU8,
+                        mte: &AtomicI64,
+                        purge: &AtomicI64,
+                        runs: &loom::sync::atomic::AtomicUsize| {
+            if st.load(Ordering::Acquire) == INIT_DONE {
+                return;
+            }
+            if st
+                .compare_exchange(
+                    INIT_UNINIT,
+                    INIT_INITING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                while st.load(Ordering::Acquire) != INIT_DONE {
+                    thread::yield_now();
+                }
+                return;
+            }
+            runs.fetch_add(1, Ordering::Relaxed);
+            purge.store(1, Ordering::Relaxed);
+            mte.store(1, Ordering::Relaxed);
+            st.store(INIT_DONE, Ordering::Release);
+        };
+
+        let s1 = Arc::clone(&state);
+        let m1 = Arc::clone(&mte_opt);
+        let p1 = Arc::clone(&purge_opt);
+        let r1 = Arc::clone(&init_runs);
+        let t1 = thread::spawn(move || {
+            run_init(&s1, &m1, &p1, &r1);
+            (m1.load(Ordering::Relaxed), p1.load(Ordering::Relaxed))
+        });
+
+        let s2 = Arc::clone(&state);
+        let m2 = Arc::clone(&mte_opt);
+        let p2 = Arc::clone(&purge_opt);
+        let r2 = Arc::clone(&init_runs);
+        let t2 = thread::spawn(move || {
+            run_init(&s2, &m2, &p2, &r2);
+            (m2.load(Ordering::Relaxed), p2.load(Ordering::Relaxed))
+        });
+
+        assert_eq!(t1.join().unwrap(), (1, 1));
+        assert_eq!(t2.join().unwrap(), (1, 1));
+        assert_eq!(init_runs.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// Verifies `heap::maybe_retire`'s `Acquire` load on `Page::thread_free`
+/// (`DAB-1179` / `EM-2`) synchronizes-with a remote `page::push_thread_free`
+/// `Release` store so no remotely freed block is lost when `collect` runs.
+#[test]
+fn loom_maybe_retire_acquire_sees_remote_push_thread_free() {
+    loom::model(|| {
+        let harness = Arc::new(LoomPageHarness::new());
+        let b0 = SendPtr(harness.block_ptr(0));
+
+        let h_prod = Arc::clone(&harness);
+        let producer = thread::spawn(move || {
+            let block = b0;
+            // SAFETY: `b0` is an allocated block owned by `h_prod`.
+            unsafe {
+                page::push_thread_free(h_prod.page(), block.0);
+            }
+        });
+
+        let h_owner = Arc::clone(&harness);
+        let owner = thread::spawn(move || {
+            let pg = h_owner.page();
+            // SAFETY: `pg` stays live for the duration of the Loom model.
+            unsafe {
+                if !(*pg)
+                    .thread_free
+                    .load(crate::sync::Ordering::Acquire)
+                    .is_null()
+                {
+                    page::collect(pg);
+                    h_owner.drain_local_addrs().len()
+                } else {
+                    0
+                }
+            }
+        });
+
+        producer.join().unwrap();
+        let observed = owner.join().unwrap();
+
+        // After both threads finish, total recovered blocks must equal exactly 1.
+        // SAFETY: Both threads joined; exclusive owner access.
+        let remaining = unsafe {
+            page::collect(harness.page());
+            harness.drain_local_addrs().len()
+        };
+        assert_eq!(observed + remaining, 1);
+    });
+}
