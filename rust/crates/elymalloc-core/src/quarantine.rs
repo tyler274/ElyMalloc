@@ -6,6 +6,11 @@
 //! Default 0 so compiler-preload / world / browsers stay comparable to C.
 
 use core::ptr;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Set once any thread pushes into a quarantine ring (cap > 0), so default
+/// `free()` skips TLS ring creation, `pthread_getspecific`, and 32-slot scans.
+static EVER_USED: AtomicBool = AtomicBool::new(false);
 
 /// `mi_option` index: quarantine cap in KiB (0 = off).
 pub const OPTION_QUARANTINE: i32 = crate::options::C_OPTION_LAST;
@@ -189,6 +194,7 @@ pub unsafe fn push(p: *mut u8, size: usize) -> Insert<TLS_SLOTS> {
     if cap == 0 || p.is_null() {
         return Insert::Bypass;
     }
+    EVER_USED.store(true, Ordering::Release);
     match tls_ring::with_ring(|r| r.insert(p as usize, size, cap)) {
         Some(ins) => ins,
         None => Insert::Bypass,
@@ -196,8 +202,9 @@ pub unsafe fn push(p: *mut u8, size: usize) -> Insert<TLS_SLOTS> {
 }
 
 /// True if this thread's ring already holds `p` (Graphene double-free).
+#[inline]
 pub unsafe fn contains(p: *mut u8) -> bool {
-    if p.is_null() {
+    if p.is_null() || !EVER_USED.load(Ordering::Acquire) {
         return false;
     }
     tls_ring::with_ring(|r| r.contains(p as usize)).unwrap_or(false)
@@ -205,6 +212,9 @@ pub unsafe fn contains(p: *mut u8) -> bool {
 
 /// Remove every quarantined pointer. The caller must recycle them.
 pub unsafe fn drain(out: &mut [Slot]) -> usize {
+    if !EVER_USED.load(Ordering::Acquire) {
+        return 0;
+    }
     tls_ring::with_ring(|r| r.drain_into(out)).unwrap_or(0)
 }
 

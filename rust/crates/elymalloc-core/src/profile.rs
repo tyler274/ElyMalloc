@@ -131,6 +131,7 @@ fn profiler_of(th: *mut ThreadHeap) -> *mut Profiler {
     }
 }
 
+#[inline]
 unsafe fn enabled_profiler(th: *mut ThreadHeap) -> *mut Profiler {
     let prof = profiler_of(th);
     if prof.is_null() || !is_enabled(prof) || (*prof).on_alloc.is_none() {
@@ -152,16 +153,25 @@ unsafe fn set_theap_rate(th: *mut ThreadHeap, rate: usize) {
 }
 
 /// After a successful user allocation: maybe fire `on_alloc`.
+#[inline]
 pub unsafe fn on_malloc(th: *mut ThreadHeap, p: *mut u8, req_size: usize) {
-    if p.is_null() || th.is_null() || crate::tls::in_recursive_setup() {
-        return;
-    }
-    let me = crate::os::thread_id();
-    if SAMPLE_OWNER.load(Ordering::Acquire) == me {
+    if p.is_null() || th.is_null() {
         return;
     }
     let prof = enabled_profiler(th);
     if prof.is_null() {
+        return;
+    }
+    on_malloc_slow(th, p, req_size, prof);
+}
+
+#[cold]
+unsafe fn on_malloc_slow(th: *mut ThreadHeap, p: *mut u8, req_size: usize, prof: *mut Profiler) {
+    if crate::tls::in_recursive_setup() {
+        return;
+    }
+    let me = crate::os::thread_id();
+    if SAMPLE_OWNER.load(Ordering::Acquire) == me {
         return;
     }
     if (*th).profile_sample_rate == 0 {
@@ -226,10 +236,16 @@ pub unsafe fn on_malloc(th: *mut ThreadHeap, p: *mut u8, req_size: usize) {
 }
 
 /// Before recycling a user pointer: maybe fire `on_free`.
+#[inline]
 pub unsafe fn on_free(p: *mut u8) {
     if p.is_null() || SAMPLE_COUNT.load(Ordering::Acquire) == 0 {
         return;
     }
+    on_free_slow(p);
+}
+
+#[cold]
+unsafe fn on_free_slow(p: *mut u8) {
     let me = crate::os::thread_id();
     if SAMPLE_OWNER.load(Ordering::Acquire) == me {
         return;
