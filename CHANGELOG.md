@@ -3,6 +3,21 @@
 All notable changes to the ElyMalloc Rust crates are documented in this file.
 Versions follow [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [3.8.3] - 2026-12-25
+
+### Security
+
+- **VMA & C ABI hardening (`#32`, `DAB-1292`)**:
+  - `vma-core`: Saturating byte accounting and `align_up` in `FreeListCore`; OOB, wraparound, exact-duplicate, and overlapping double-free rejection in `FreeListCore::free` with checked coalescing; `checked_guard_range`; checked `VirtualBlock::next_id` allocation.
+  - `elymalloc-c`: Pure-safe `#![no_std]` `#![forbid(unsafe_code)]` `cabi_guards` module wired into `mi_calloc`, `mi_realloc`, `mi_reallocf`, `mi_free`, `mi_usable_size`, `mi_*_aligned`, `mi_posix_memalign`, and `mi_*_aligned_at`, preserving `errno` and `report_error` semantics on overflow/invalid-alignment/poison rejections.
+  - `elymalloc-atg-bounds`: Added 4 Loom DPOR concurrency tests (`loom_tests.rs`).
+
+### Changed
+
+- Added `formal/verus/w74a_vma_cabi_invariants.rs` (14 `proof fn`s, 0 escapes) and bumped `formal/proof-ratchet.json` (`#31`, `#32`) to `verus_proof_fns: 22`, `kani_harnesses: 58`, `loom_tests: 22`, `max_verus_escapes: 0`, `max_kani_assumes: 47`.
+- Published `v3.8.2` release summary and Zen 5 benchmark table in `readme.md` (`#30`, `DAB-1212`).
+- Bumped `elymalloc`, `elymalloc-c`, and `elymalloc-atg-bounds` from `3.8.2` to `3.8.3` (`vma-core` and `vma-c` remain at `3.4.0` matching the AMD VMA 3.4 C ABI; `MI_MALLOC_VERSION` remains `30702`).
+
 ## [3.8.2] - 2026-12-25
 
 ### Security

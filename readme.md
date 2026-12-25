@@ -27,9 +27,12 @@ Run `cargo add elymalloc` and follow the [Rust allocator quickstart](rust/crates
 The [Rust workspace guide](rust/README.md) covers the separate C ABI build and test harness.
 The upstream mimalloc documentation below describes the C implementation.
 
-### ElyMalloc `v3.8.2` Highlights (Zen 5 Performance & Security Hardening)
+### ElyMalloc `v3.8.3` Highlights (Zen 5 Performance & Security Hardening)
 
-Latest published GitHub Release: **`v3.8.2`** (`9b10c174`, `elymalloc` / `elymalloc-c` / `elymalloc-atg-bounds`; `vma-core` / `vma-c` stay at `3.4.0`, `MI_MALLOC_VERSION` stays `30702`).
+Pending release: **`v3.8.3`** (previous published: `v3.8.2` `9b10c174`, `elymalloc` / `elymalloc-c` / `elymalloc-atg-bounds`; `vma-core` / `vma-c` stay at `3.4.0`, `MI_MALLOC_VERSION` stays `30702`).
+
+- **`v3.8.3` (`#32`, `a4661396`, `DAB-1292`) VMA free-list, C ABI bounds & proof expansion:**
+  Hardened `vma-core` free-list/guard-page/wraparound and double-free detection, wired pure-safe `elymalloc-c::cabi_guards` (preserving `ENOMEM`/`EINVAL` error reporting across all guarded C ABI entry points), added 4 Loom DPOR tests in `elymalloc-atg-bounds`, and bumped `formal/proof-ratchet.json` to `verus_proof_fns: 22`, `kani_harnesses: 58`, `loom_tests: 22` (`0` escapes).
 
 - **`v3.8.1` (`#28`, `2742c792`, `DAB-1148`) Zen 5 hot-path optimizations (`elymalloc-bench --release`, `PERF_COUNT_HW_INSTRUCTIONS`):**
   Removed unconditional `xchg` in `options::init`, gated `quarantine` TLS ring behind `EVER_USED` and `cap_bytes() != 0`, short-circuited `profile` when no profiler is attached, guarded `stats::peak_add` `fetch_max`, checked owner atomics before `os::thread_id()`, and eliminated duplicate page/padding lookups.

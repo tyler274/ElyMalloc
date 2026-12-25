@@ -160,7 +160,7 @@ checksum = "252afb9ae5eaa683babdc6a068b3f5726eb19e05070c731f9b2a23a7c3e8ed34"
 
 [[package]]
 name = "elymalloc"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "libc",
  "loom",
@@ -169,21 +169,21 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-alloc-stress"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "elymalloc",
 ]
 
 [[package]]
 name = "elymalloc-atg-bounds"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "loom",
 ]
 
 [[package]]
 name = "elymalloc-bench"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "elymalloc",
  "elymalloc-atg-bounds",
@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-c"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "elymalloc",
  "libc",
@@ -200,7 +200,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-harness"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -213,7 +213,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-leptos-smoke"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "any_spawner",
  "elymalloc",
@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "elymalloc-wasm-smoke"
-version = "3.8.2"
+version = "3.8.3"
 dependencies = [
  "elymalloc",
 ]

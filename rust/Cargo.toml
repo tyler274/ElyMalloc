@@ -16,7 +16,7 @@ default-members = ["crates/elymalloc-core", "crates/elymalloc-c"]
 exclude = ["crates/elymalloc-uefi-smoke"]
 
 [workspace.package]
-version = "3.8.2"
+version = "3.8.3"
 edition = "2021"
 license = "MIT"
 
