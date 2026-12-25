@@ -72,17 +72,19 @@ jobs:
             cargo doc --no-deps -p "$crate"
             cargo test --doc -p "$crate"
           done
-      - name: Dry-run package publish (topological order)
+      - name: Dry-run package publish (workspace tmp-registry, topological order)
         working-directory: rust
         run: |
-          for crate in elymalloc elymalloc-atg-bounds vma-core; do
-            cargo publish --dry-run -p "$crate"
-          done
-          # C-ABI cdylib/staticlib crates are #![no_std] and rely on panic=abort
-          # during standalone tarball verification.
-          for crate in elymalloc-c vma-c; do
-            RUSTFLAGS="-C panic=abort" cargo publish --dry-run -p "$crate"
-          done
+          # Publish all 5 crates in one dry-run invocation so dependent crates
+          # (elymalloc-c, vma-c) verify against the local tmp-registry before
+          # the base crates reach crates.io. C-ABI cdylib/staticlib crates are
+          # #![no_std] and rely on panic=abort during standalone verification.
+          RUSTFLAGS="-C panic=abort" cargo publish --dry-run \
+            -p elymalloc \
+            -p elymalloc-atg-bounds \
+            -p vma-core \
+            -p elymalloc-c \
+            -p vma-c
 
   publish:
     name: Publish ElyMalloc crates to crates.io (topological order)
