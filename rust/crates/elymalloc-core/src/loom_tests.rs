@@ -856,3 +856,94 @@ fn loom_fork_prepare_six_lock_order_deadlock_free() {
         }
     });
 }
+
+#[test]
+fn loom_double_checked_init_once_and_visibility() {
+    loom::model(|| {
+        // Mirrors `lib.rs::{INIT_DONE, INIT_LOCK}` double-checked init publish/acquire protocol.
+        let init_done = Arc::new(loom::sync::atomic::AtomicBool::new(false));
+        let init_lock = Arc::new(LoomSpinLock::new());
+        let init_runs = Arc::new(loom::sync::atomic::AtomicUsize::new(0));
+        let payload = Arc::new(UnsafeCell::new(0usize));
+
+        let mut handles = Vec::new();
+        for tid in 1usize..=2 {
+            let done = Arc::clone(&init_done);
+            let lock = Arc::clone(&init_lock);
+            let runs = Arc::clone(&init_runs);
+            let data = Arc::clone(&payload);
+            handles.push(thread::spawn(move || {
+                if !done.load(loom::sync::atomic::Ordering::Acquire) {
+                    let _guard = lock.lock();
+                    if !done.load(loom::sync::atomic::Ordering::Relaxed) {
+                        runs.fetch_add(1, loom::sync::atomic::Ordering::Relaxed);
+                        data.with_mut(|p| {
+                            // SAFETY: Exclusively synchronized by `init_lock` before `init_done` Release.
+                            unsafe {
+                                *p = tid;
+                            }
+                        });
+                        done.store(true, loom::sync::atomic::Ordering::Release);
+                    }
+                }
+                let seen = data.with(|p| {
+                    // SAFETY: `init_done` Acquire synchronizes-with the initializing Release store.
+                    unsafe { *p }
+                });
+                assert!(seen == 1 || seen == 2);
+                seen
+            }));
+        }
+
+        let s1 = handles.pop().unwrap().join().unwrap();
+        let s2 = handles.pop().unwrap().join().unwrap();
+        assert_eq!(init_runs.load(loom::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(s1, s2);
+    });
+}
+
+#[test]
+fn loom_spinlock_acquire_release_counter_visibility() {
+    loom::model(|| {
+        let lock = Arc::new(LoomSpinLock::new());
+        let counter = Arc::new(UnsafeCell::new(0usize));
+
+        let l1 = Arc::clone(&lock);
+        let c1 = Arc::clone(&counter);
+        let t1 = thread::spawn(move || {
+            let _g = l1.lock();
+            c1.with_mut(|p| {
+                // SAFETY: `l1` guarantees mutual exclusion for the increment.
+                unsafe {
+                    *p += 1;
+                }
+            });
+        });
+
+        let l2 = Arc::clone(&lock);
+        let c2 = Arc::clone(&counter);
+        let t2 = thread::spawn(move || {
+            loop {
+                if let Some(_g) = l2.try_lock() {
+                    c2.with_mut(|p| {
+                        // SAFETY: `l2.try_lock()` guarantees mutual exclusion for the increment.
+                        unsafe {
+                            *p += 1;
+                        }
+                    });
+                    break;
+                }
+                thread::yield_now();
+            }
+        });
+
+        t1.join().unwrap();
+        t2.join().unwrap();
+
+        let final_val = counter.with(|p| {
+            // SAFETY: Both writer threads have joined.
+            unsafe { *p }
+        });
+        assert_eq!(final_val, 2);
+    });
+}
