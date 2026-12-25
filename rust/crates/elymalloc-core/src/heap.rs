@@ -1485,8 +1485,9 @@ pub unsafe fn maybe_retire(h: *mut ThreadHeap, page: *mut Page) {
     if (*page).used != 0 {
         return;
     }
-    // Avoid an unconditional `LOCK XCHG` on `thread_free` when no remote frees are pending.
-    if !(*page).thread_free.load(Ordering::Relaxed).is_null() {
+    // Avoid an unconditional `LOCK XCHG` on `thread_free` when no remote frees are pending;
+    // `Acquire` synchronizes-with remote `push_thread_free` `Release` stores before retire/destroy.
+    if !(*page).thread_free.load(Ordering::Acquire).is_null() {
         page::collect(page);
     }
     if (*page).used != 0 {

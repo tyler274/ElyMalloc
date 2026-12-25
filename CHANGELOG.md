@@ -3,6 +3,15 @@
 All notable changes to the ElyMalloc Rust crates are documented in this file.
 Versions follow [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [3.8.2] - 2026-12-25
+
+### Security
+
+- **EM-1 (`CWE-362`, `options.rs`)**: Replaced `INIT_DONE: AtomicBool` with a 3-state `INIT_STATE: AtomicU8` (`UNINIT = 0`, `INITING = 1`, `DONE = 2`) using `compare_exchange(UNINIT, INITING, AcqRel, Acquire)`, `spin_loop()` waiting while `INITING`, and `store(DONE, Release)` strictly after all default values and `apply_env()` finish. Prevents concurrent callers on the `Acquire` fast path from observing uninitialized `0` for security/default options while keeping the steady-state fast path as a single `Acquire` load.
+- **EM-2 (`heap.rs`)**: Upgraded `(*page).thread_free.load(Ordering::Relaxed)` in `maybe_retire()` to `Ordering::Acquire` so empty-page retirement synchronizes-with remote `page::push_thread_free` `Release` stores before `page::destroy`.
+- Added Loom DPOR tests `loom_options_3state_init_never_observes_zero` and `loom_maybe_retire_acquire_sees_remote_push_thread_free`.
+- Bumped `elymalloc`, `elymalloc-c`, and `elymalloc-atg-bounds` from `3.8.1` to `3.8.2` (`vma-core` and `vma-c` remain at `3.4.0` matching the AMD VMA 3.4 C ABI).
+
 ## [3.8.1] - 2026-12-25
 
 ### Performance

@@ -7,7 +7,7 @@
 //! mitigations.
 
 use crate::os::{HostPlatform, Platform};
-use core::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use core::sync::atomic::{AtomicI64, AtomicU8, Ordering};
 
 pub const OPTION_COUNT: usize = 57;
 
@@ -98,13 +98,22 @@ pub const NAMES: [&str; OPTION_COUNT] = [
     "zero_on_free",
 ];
 
+/// 3-state one-time initialization protocol (`UNINIT -> INITING -> DONE`).
+///
+/// `INIT_DONE` is published with `Release` only after every default value and
+/// `apply_env()` override has been written, so concurrent callers taking the
+/// `Acquire` fast path can never observe uninitialized `0` option slots.
+pub(crate) const INIT_UNINIT: u8 = 0;
+pub(crate) const INIT_INITING: u8 = 1;
+pub(crate) const INIT_DONE: u8 = 2;
+
 static VALUES: [AtomicI64; OPTION_COUNT] = unsafe { core::mem::zeroed() };
-static INIT_DONE: AtomicBool = AtomicBool::new(false);
+static INIT_STATE: AtomicU8 = AtomicU8::new(INIT_UNINIT);
 
 /// Load `MIMALLOC_*` from the environment once.
 #[inline]
 pub fn init() {
-    if INIT_DONE.load(Ordering::Acquire) {
+    if INIT_STATE.load(Ordering::Acquire) == INIT_DONE {
         return;
     }
     init_slow();
@@ -112,7 +121,18 @@ pub fn init() {
 
 #[cold]
 fn init_slow() {
-    if INIT_DONE.swap(true, Ordering::AcqRel) {
+    if INIT_STATE
+        .compare_exchange(
+            INIT_UNINIT,
+            INIT_INITING,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
+        while INIT_STATE.load(Ordering::Acquire) != INIT_DONE {
+            core::hint::spin_loop();
+        }
         return;
     }
     set(OPTION_PURGE_DECOMMITS, 1);
@@ -131,6 +151,7 @@ fn init_slow() {
     set(OPTION_STATS_MERGE_THRESHOLD, 4 * 1024 * 1024); // 4 MiB
     set(OPTION_MTE, 1);
     apply_env();
+    INIT_STATE.store(INIT_DONE, Ordering::Release);
 }
 
 fn is_safe_env_option(opt: i32) -> bool {
