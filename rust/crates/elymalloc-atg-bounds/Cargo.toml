@@ -7,5 +7,8 @@ description = "no_std safe formal model and differential profiler for ElyMalloc 
 repository = "https://github.com/tyler274/ElyMalloc"
 readme = "README.md"
 
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)', 'cfg(loom)'] }

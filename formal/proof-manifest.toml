@@ -11,3 +11,27 @@ proof = "formal/verus/elymalloc_slab_quarantine_invariants.rs"
 targets = ["rust/crates/elymalloc-core/src/secure.rs", "rust/crates/elymalloc-core/src/lib.rs"]
 symbols = ["CANARY_FREED", "align_up", "encode_canary"]
 binding = "model-bound"
+
+[[entry]]
+proof = "formal/verus/w74a_vma_cabi_invariants.rs"
+targets = [
+  "rust/crates/vma-core/src/free_list.rs",
+  "rust/crates/vma-core/src/virtual_block.rs",
+  "rust/crates/elymalloc-c/src/cabi_guards.rs",
+  "rust/crates/elymalloc-atg-bounds/src/lib.rs",
+]
+symbols = [
+  "FreeListCore",
+  "checked_align_up",
+  "checked_guard_range",
+  "VirtualBlock",
+  "checked_calloc_size",
+  "is_valid_cabi_alignment",
+  "is_valid_posix_memalign",
+  "is_plausible_ptr_addr",
+  "is_valid_ptr_alignment",
+  "is_valid_aligned_at",
+  "checked_realloc_copy_len",
+]
+constants = { MIN_GRANULE_BYTES = 8, MAX_BINNED_REQUEST = 524288 }
+binding = "model-bound"

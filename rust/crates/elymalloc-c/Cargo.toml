@@ -21,3 +21,6 @@ libc.workspace = true
 [lib]
 name = "mimalloc"
 crate-type = ["cdylib", "staticlib"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
