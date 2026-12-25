@@ -14,6 +14,9 @@
 
 pub mod aag;
 
+#[cfg(all(test, loom))]
+mod loom_tests;
+
 /// Word granule matching 64-bit `mimalloc` v3.7.2 small-object alignment.
 pub const MIN_GRANULE_BYTES: usize = 8;
 

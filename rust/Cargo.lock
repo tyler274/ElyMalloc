@@ -177,6 +177,9 @@ dependencies = [
 [[package]]
 name = "elymalloc-atg-bounds"
 version = "3.8.2"
+dependencies = [
+ "loom",
+]
 
 [[package]]
 name = "elymalloc-bench"

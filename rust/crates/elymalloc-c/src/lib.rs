@@ -30,8 +30,11 @@
 //! `realloc` must be from this allocator or null. Size/alignment arguments
 //! follow POSIX and `include/mimalloc.h`.
 
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, kani)), no_std)]
 #![allow(non_snake_case)]
+
+#[forbid(unsafe_code)]
+mod cabi_guards;
 
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicPtr, Ordering};
@@ -42,14 +45,14 @@ use elymalloc_core::alloc as mi;
 #[link(name = "ucrt")]
 extern "C" {}
 
-#[cfg(not(test))]
+#[cfg(not(any(test, kani)))]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
     elymalloc_core_abort()
 }
 
 /// Debug cdylibs still reference this even with `panic = abort`; LTO strips it in release.
-#[cfg(not(test))]
+#[cfg(not(any(test, kani)))]
 #[no_mangle]
 pub extern "C" fn rust_eh_personality() {}
 
@@ -57,22 +60,38 @@ fn elymalloc_core_abort() -> ! {
     elymalloc_core::abort()
 }
 
-unsafe fn set_enomem() {
+unsafe fn set_errno(code: i32) {
     #[cfg(target_os = "linux")]
     {
-        *libc::__errno_location() = libc::ENOMEM;
+        *libc::__errno_location() = code;
     }
     #[cfg(target_os = "macos")]
     {
-        *libc::__error() = libc::ENOMEM;
+        *libc::__error() = code;
     }
     #[cfg(windows)]
     {
         unsafe extern "C" {
             fn _errno() -> *mut i32;
         }
-        *_errno() = libc::ENOMEM;
+        *_errno() = code;
     }
+}
+
+unsafe fn set_enomem() {
+    set_errno(libc::ENOMEM);
+}
+
+#[inline]
+unsafe fn report_enomem() {
+    set_errno(libc::ENOMEM);
+    elymalloc_core::report_error(libc::ENOMEM);
+}
+
+#[inline]
+unsafe fn report_einval() {
+    set_errno(libc::EINVAL);
+    elymalloc_core::report_error(libc::EINVAL);
 }
 
 #[inline]
@@ -123,21 +142,47 @@ pub unsafe extern "C" fn mi_malloc(size: usize) -> *mut c_void {
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_calloc(count: usize, size: usize) -> *mut c_void {
+    if cabi_guards::checked_calloc_size(count, size).is_none() {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
     pvoid(mi::calloc(count, size))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_realloc(p: *mut c_void, newsize: usize) -> *mut c_void {
+    if !p.is_null() && !cabi_guards::is_plausible_ptr_addr(p as usize) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if newsize == usize::MAX {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
     pvoid(mi::realloc(pu8(p), newsize))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_reallocf(p: *mut c_void, newsize: usize) -> *mut c_void {
+    if !p.is_null() && !cabi_guards::is_plausible_ptr_addr(p as usize) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if newsize == usize::MAX {
+        if !p.is_null() {
+            mi::free(pu8(p));
+        }
+        report_enomem();
+        return core::ptr::null_mut();
+    }
     pvoid(mi::reallocf(pu8(p), newsize))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_free(p: *mut c_void) {
+    if !cabi_guards::is_plausible_ptr_addr(p as usize) {
+        return;
+    }
     mi::free(pu8(p));
 }
 
@@ -181,6 +226,9 @@ pub unsafe extern "C" fn mi_mallocn(count: usize, size: usize) -> *mut c_void {
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_usable_size(p: *const c_void) -> usize {
+    if !cabi_guards::is_plausible_ptr_addr(p as usize) {
+        return 0;
+    }
     mi::usable_size(p as *const u8)
 }
 
@@ -236,12 +284,30 @@ pub unsafe extern "C" fn mi_free_small_local_nonnull(p: *mut c_void) {
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void {
-    pvoid(mi::malloc_aligned(size, alignment))
+    let eff = if alignment == 0 { 16 } else { alignment };
+    if !cabi_guards::is_valid_cabi_alignment(eff) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if size == usize::MAX {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
+    pvoid(mi::malloc_aligned(size, eff))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_zalloc_aligned(size: usize, alignment: usize) -> *mut c_void {
-    let p = mi::malloc_aligned(size, alignment);
+    let eff = if alignment == 0 { 16 } else { alignment };
+    if !cabi_guards::is_valid_cabi_alignment(eff) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if size == usize::MAX {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
+    let p = mi::malloc_aligned(size, eff);
     if !p.is_null() {
         core::ptr::write_bytes(p, 0, size);
     }
@@ -254,7 +320,8 @@ pub unsafe extern "C" fn mi_calloc_aligned(
     size: usize,
     alignment: usize,
 ) -> *mut c_void {
-    let Some(total) = count.checked_mul(size) else {
+    let Some(total) = cabi_guards::checked_calloc_size(count, size) else {
+        report_enomem();
         return core::ptr::null_mut();
     };
     mi_zalloc_aligned(total, alignment)
@@ -266,7 +333,20 @@ pub unsafe extern "C" fn mi_realloc_aligned(
     newsize: usize,
     alignment: usize,
 ) -> *mut c_void {
-    pvoid(mi::realloc_aligned(pu8(p), newsize, alignment))
+    let eff = if alignment == 0 { 16 } else { alignment };
+    if !cabi_guards::is_valid_cabi_alignment(eff) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if newsize == usize::MAX {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
+    if !p.is_null() && !cabi_guards::is_plausible_ptr_addr(p as usize) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    pvoid(mi::realloc_aligned(pu8(p), newsize, eff))
 }
 
 #[no_mangle]
@@ -350,6 +430,14 @@ pub unsafe extern "C" fn mi_posix_memalign(
     if p.is_null() {
         return libc::EINVAL;
     }
+    if !cabi_guards::is_valid_posix_memalign(alignment) {
+        report_einval();
+        return libc::EINVAL;
+    }
+    if size == usize::MAX {
+        report_enomem();
+        return libc::ENOMEM;
+    }
     let mut q: *mut u8 = core::ptr::null_mut();
     let rc = mi::posix_memalign(&mut q, alignment, size);
     if rc == 0 {
@@ -375,6 +463,14 @@ pub unsafe extern "C" fn mi_pvalloc(size: usize) -> *mut c_void {
 
 #[no_mangle]
 pub unsafe extern "C" fn mi_aligned_alloc(alignment: usize, size: usize) -> *mut c_void {
+    if !cabi_guards::is_valid_cabi_alignment(alignment) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if size == usize::MAX {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
     pvoid(mi::aligned_alloc(alignment, size))
 }
 
@@ -1745,9 +1841,18 @@ pub unsafe extern "C" fn mi_calloc_aligned_at(
     alignment: usize,
     offset: usize,
 ) -> *mut c_void {
-    let Some(total) = count.checked_mul(size) else {
+    let Some(total) = cabi_guards::checked_calloc_size(count, size) else {
+        report_enomem();
         return core::ptr::null_mut();
     };
+    if !cabi_guards::is_valid_cabi_alignment(alignment) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if total == usize::MAX {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
     let p = mi::malloc_aligned_at(total, alignment, offset);
     if !p.is_null() {
         core::ptr::write_bytes(p, 0, total);
@@ -1762,18 +1867,34 @@ pub unsafe extern "C" fn mi_realloc_aligned_at(
     alignment: usize,
     offset: usize,
 ) -> *mut c_void {
+    if !cabi_guards::is_valid_cabi_alignment(alignment) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
+    if newsize == usize::MAX {
+        report_enomem();
+        return core::ptr::null_mut();
+    }
     if p.is_null() {
         return pvoid(mi::malloc_aligned_at(newsize, alignment, offset));
     }
+    if !cabi_guards::is_plausible_ptr_addr(p as usize) {
+        report_einval();
+        return core::ptr::null_mut();
+    }
     let old = mi::usable_size(p as *const u8);
-    if old >= newsize {
+    if old >= newsize && cabi_guards::is_valid_aligned_at(p as usize, alignment, offset) {
         return p;
     }
+    let Some(copy_len) = cabi_guards::checked_realloc_copy_len(old, newsize) else {
+        report_enomem();
+        return core::ptr::null_mut();
+    };
     let q = mi::malloc_aligned_at(newsize, alignment, offset);
     if q.is_null() {
         return core::ptr::null_mut();
     }
-    core::ptr::copy_nonoverlapping(p as *const u8, q, old.min(newsize));
+    core::ptr::copy_nonoverlapping(p as *const u8, q, copy_len);
     mi::free(pu8(p));
     pvoid(q)
 }
@@ -2960,6 +3081,56 @@ mod tests {
             assert!(!p.is_null());
             assert_eq!(malloc_usable_size(p), 24);
             free(p);
+        }
+    }
+
+    #[test]
+    fn guarded_errors_report_errno_and_handler() {
+        use core::sync::atomic::{AtomicI32, Ordering};
+
+        static LAST_ERR: AtomicI32 = AtomicI32::new(0);
+        unsafe extern "C" fn on_err(err: i32, _arg: *mut c_void) {
+            LAST_ERR.store(err, Ordering::SeqCst);
+        }
+
+        unsafe {
+            mi_register_error(on_err as *mut c_void, ptr::null_mut());
+
+            LAST_ERR.store(0, Ordering::SeqCst);
+            assert!(mi_calloc(usize::MAX, usize::MAX).is_null());
+            assert_eq!(LAST_ERR.load(Ordering::SeqCst), libc::ENOMEM);
+
+            let live = mi_malloc(32);
+            assert!(!live.is_null());
+            LAST_ERR.store(0, Ordering::SeqCst);
+            assert!(mi_reallocf(live, usize::MAX).is_null());
+            assert_eq!(LAST_ERR.load(Ordering::SeqCst), libc::ENOMEM);
+
+            LAST_ERR.store(0, Ordering::SeqCst);
+            assert!(mi_malloc_aligned(16, 3).is_null());
+            assert_eq!(LAST_ERR.load(Ordering::SeqCst), libc::EINVAL);
+
+            let sentinel = 0x1234usize as *mut c_void;
+            let mut out = sentinel;
+            LAST_ERR.store(0, Ordering::SeqCst);
+            assert_eq!(mi_posix_memalign(&mut out, 3, 16), libc::EINVAL);
+            assert_eq!(out, sentinel);
+            assert_eq!(LAST_ERR.load(Ordering::SeqCst), libc::EINVAL);
+
+            LAST_ERR.store(0, Ordering::SeqCst);
+            assert_eq!(mi_posix_memalign(&mut out, 16, usize::MAX), libc::ENOMEM);
+            assert_eq!(out, sentinel);
+            assert_eq!(LAST_ERR.load(Ordering::SeqCst), libc::ENOMEM);
+
+            LAST_ERR.store(0, Ordering::SeqCst);
+            assert!(mi_aligned_alloc(3, 16).is_null());
+            assert_eq!(LAST_ERR.load(Ordering::SeqCst), libc::EINVAL);
+
+            LAST_ERR.store(0, Ordering::SeqCst);
+            assert!(mi_aligned_alloc(16, usize::MAX).is_null());
+            assert_eq!(LAST_ERR.load(Ordering::SeqCst), libc::ENOMEM);
+
+            mi_register_error(ptr::null_mut(), ptr::null_mut());
         }
     }
 }

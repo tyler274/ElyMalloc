@@ -65,7 +65,10 @@ impl RangeStore for BTreeRangeStore {
     }
 
     fn sum_bytes(&self) -> u64 {
-        self.by_offset.values().copied().sum()
+        self.by_offset
+            .values()
+            .copied()
+            .fold(0u64, u64::saturating_add)
     }
 
     fn len(&self) -> usize {
@@ -107,9 +110,10 @@ impl<S: RangeStore> FreeListCore<S> {
 
     pub fn allocated_bytes(&self) -> u64 {
         if self.linear {
-            self.bump + (self.total - self.upper)
+            self.bump
+                .saturating_add(self.total.saturating_sub(self.upper))
         } else {
-            self.total - self.free_bytes()
+            self.total.saturating_sub(self.free_bytes())
         }
     }
 
@@ -192,9 +196,10 @@ impl<S: RangeStore> FreeListCore<S> {
 
     fn take(&mut self, free_off: u64, aligned: u64, size: u64) -> u64 {
         let len = self.store.remove(free_off).unwrap();
-        let lead = aligned - free_off;
-        let trail_off = aligned + size;
-        let trail = (free_off + len).saturating_sub(trail_off);
+        let lead = aligned.saturating_sub(free_off);
+        let free_end = free_off.saturating_add(len);
+        let trail_off = aligned.saturating_add(size);
+        let trail = free_end.saturating_sub(trail_off);
         if lead > 0 {
             self.store.insert(free_off, lead);
         }
@@ -211,23 +216,55 @@ impl<S: RangeStore> FreeListCore<S> {
         let Some(end) = offset.checked_add(size) else {
             return;
         };
+        if end > self.total {
+            return;
+        }
+        // Reject exact-offset duplicate frees before coalescing.
+        if let Some(existing_len) = self.store.remove(offset) {
+            self.store.insert(offset, existing_len);
+            return;
+        }
+        let prev = self.store.prev_before(offset);
+        if let Some((poff, plen)) = prev {
+            match poff.checked_add(plen) {
+                Some(pend) if pend > offset => return, // overlapping double-free
+                None => return,
+                _ => {}
+            }
+        }
+        let next = self.store.next_after(offset);
+        if let Some((noff, _nlen)) = next {
+            if end > noff {
+                return; // overlapping double-free
+            }
+        }
+
         let mut start = offset;
         let mut len = size;
-        if let Some((poff, plen)) = self.store.prev_before(offset) {
+        if let Some((poff, plen)) = prev {
             if poff.checked_add(plen) == Some(offset) {
+                let Some(merged) = len.checked_add(plen) else {
+                    return;
+                };
                 self.store.remove(poff);
                 start = poff;
-                len += plen;
+                len = merged;
             }
         }
-        if let Some((noff, nlen)) = self.store.next_after(offset) {
+        if let Some((noff, nlen)) = next {
             if start.checked_add(len) == Some(noff) {
+                let Some(merged) = len.checked_add(nlen) else {
+                    // Restore any removed predecessor before bailing out.
+                    if start != offset {
+                        if let Some((_, plen)) = prev {
+                            self.store.insert(start, plen);
+                        }
+                    }
+                    return;
+                };
                 self.store.remove(noff);
-                len += nlen;
+                len = merged;
             }
-        }
-        if let Some(nlen) = self.store.remove(end) {
-            len += nlen;
         }
         self.store.insert(start, len);
     }
@@ -260,8 +297,21 @@ pub fn checked_align_up(x: u64, align: u64) -> Option<u64> {
 
 pub fn align_up(x: u64, align: u64) -> u64 {
     debug_assert!(align.is_power_of_two() || align == 1);
-    let a = align.max(1);
-    (x + a - 1) & !(a - 1)
+    checked_align_up(x, align).unwrap_or(u64::MAX)
+}
+
+/// Validates that a guarded region `[offset - guard, offset + size + guard)`
+/// fits inside `[0, total]` without `u64` underflow or wraparound.
+pub fn checked_guard_range(offset: u64, size: u64, guard: u64, total: u64) -> Option<(u64, u64)> {
+    if size == 0 {
+        return None;
+    }
+    let start = offset.checked_sub(guard)?;
+    let end = offset.checked_add(size)?.checked_add(guard)?;
+    if end > total {
+        return None;
+    }
+    Some((start, end))
 }
 
 pub fn align_down(x: u64, align: u64) -> u64 {
@@ -300,5 +350,37 @@ mod tests {
         assert!(u + 13 <= 1000);
         assert!(u >= b + 100);
         assert!(f.alloc(1000, 1, 0).is_none());
+    }
+
+    #[test]
+    fn free_rejects_oob_wrap_and_double_free_and_guard_range() {
+        let mut f = FreeList::new(256, false);
+        let a = f.alloc(64, 16, 0x20000).unwrap();
+        // Out-of-bounds and wraparound frees must be ignored without corrupting conservation.
+        f.free(200, 100);
+        f.free(u64::MAX - 4, 16);
+        assert_eq!(f.free_bytes(), 192);
+        assert_eq!(f.allocated_bytes(), 64);
+
+        // First valid free succeeds; duplicate/overlapping frees are rejected.
+        f.free(a, 64);
+        assert_eq!(f.free_bytes(), 256);
+        f.free(a, 64);
+        f.free(a + 8, 16);
+        f.free(a + 128, 32);
+        assert_eq!(f.free_bytes(), 256);
+        assert_eq!(f.unused_range_count(), 1);
+
+        // align_up saturates instead of wrapping/panicking on u64::MAX.
+        assert_eq!(align_up(u64::MAX, 16), u64::MAX);
+        assert_eq!(checked_align_up(u64::MAX, 16), None);
+        assert_eq!(checked_align_up(1, 3), None);
+
+        // Guard-page bounds reject underflow, overflow, and out-of-range regions.
+        assert_eq!(checked_guard_range(64, 64, 16, 256), Some((48, 144)));
+        assert_eq!(checked_guard_range(8, 64, 16, 256), None);
+        assert_eq!(checked_guard_range(200, 64, 16, 256), None);
+        assert_eq!(checked_guard_range(u64::MAX - 8, 16, 16, u64::MAX), None);
+        assert_eq!(checked_guard_range(64, 0, 16, 256), None);
     }
 }

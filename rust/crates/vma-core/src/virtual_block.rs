@@ -52,9 +52,10 @@ impl VirtualBlock {
         if !alignment.is_power_of_two() && alignment != 1 {
             return None;
         }
-        let off = self.free.alloc(size, alignment, flags)?;
         let id = self.next_id;
-        self.next_id += 1;
+        let next_id = id.checked_add(1)?;
+        let off = self.free.alloc(size, alignment, flags)?;
+        self.next_id = next_id;
         self.allocs.insert(
             id,
             VirtualAlloc {

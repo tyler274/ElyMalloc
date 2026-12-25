@@ -309,4 +309,48 @@ mod kani_proofs {
             }
         }
     }
+
+    #[kani::proof]
+    fn vma_checked_align_up_and_guard_range_overflow_free() {
+        use crate::free_list::{checked_align_up, checked_guard_range};
+
+        let x: u64 = kani::any();
+        let align: u64 = kani::any();
+        if let Some(aligned) = checked_align_up(x, align) {
+            let eff = align.max(1);
+            assert!(eff.is_power_of_two());
+            assert!(aligned >= x);
+            assert_eq!(aligned % eff, 0);
+        }
+
+        let off: u64 = kani::any();
+        let sz: u64 = kani::any();
+        let guard: u64 = kani::any();
+        let total: u64 = kani::any();
+        if let Some((start, end)) = checked_guard_range(off, sz, guard, total) {
+            assert!(sz > 0);
+            assert!(start <= off);
+            assert!(end >= off + sz);
+            assert!(end <= total);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(4)]
+    fn vma_free_rejects_oob_and_double_free() {
+        let mut f = FreeListCore::<ArrayRangeStore<3>>::new(64, false);
+        let off = f.alloc(16, 16, 0x20000).unwrap();
+        let bad_off: u64 = kani::any();
+        let bad_sz: u64 = kani::any();
+        if bad_sz > 0 && bad_off.checked_add(bad_sz).map_or(true, |e| e > 64) {
+            f.free(bad_off, bad_sz);
+            assert!(f.store().well_formed(64));
+            assert_eq!(f.free_bytes(), 48);
+        }
+        f.free(off, 16);
+        assert_eq!(f.free_bytes(), 64);
+        f.free(off, 16);
+        assert!(f.store().well_formed(64));
+        assert_eq!(f.free_bytes(), 64);
+    }
 }
