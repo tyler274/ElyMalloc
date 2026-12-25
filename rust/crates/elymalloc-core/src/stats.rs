@@ -33,12 +33,15 @@ static RESET_CALLS: AtomicI64 = AtomicI64::new(0);
 static ARENA_COUNT: AtomicI64 = AtomicI64::new(0);
 static ARENA_PURGES: AtomicI64 = AtomicI64::new(0);
 
+#[inline]
 fn peak_add(current: &AtomicI64, peak: &AtomicI64, total: Option<&AtomicI64>, n: i64) {
     if let Some(total) = total {
         total.fetch_add(n, Ordering::Relaxed);
     }
     let cur = current.fetch_add(n, Ordering::Relaxed) + n;
-    peak.fetch_max(cur, Ordering::Relaxed);
+    if cur > peak.load(Ordering::Relaxed) {
+        peak.fetch_max(cur, Ordering::Relaxed);
+    }
 }
 
 pub fn page_add() {

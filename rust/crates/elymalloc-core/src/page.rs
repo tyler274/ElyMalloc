@@ -680,7 +680,7 @@ pub unsafe fn pop_local(page: *mut Page) -> *mut u8 {
     (*page).local_free = block_next(page, b);
     (*page).used = (*page).used.saturating_add(1);
     let p = b as *mut u8;
-    if (*page).used == 1 {
+    if (*page).used == 1 && (*page).purge_expire != 0 {
         // Page is live again: cancel any pending delayed purge.
         (*page).purge_expire = 0;
         let n = ((*page).capacity as usize).saturating_mul((*page).block_size);
@@ -1077,16 +1077,11 @@ unsafe fn padding_ptr(page: *mut Page, block: *mut u8) -> *mut Padding {
     block.add(bsize) as *mut Padding
 }
 
-/// Write the `{canary, delta}` trailer after a successful allocation (C `_mi_padding`).
-pub unsafe fn write_padding(p: *mut u8, user_size: usize) {
-    if p.is_null() {
-        return;
-    }
-    let page = page_map::get(p);
-    if page.is_null() || (*page).magic != PAGE_MAGIC || (*page).is_guarded() {
-        return;
-    }
-    if !is_block_start(page, p) {
+/// Write the `{canary, delta}` trailer when the caller already holds the live
+/// block-aligned `page` returned by `malloc_bin`.
+#[inline]
+pub(crate) unsafe fn write_padding_on_page(page: *mut Page, p: *mut u8, user_size: usize) {
+    if page.is_null() || p.is_null() || (*page).is_guarded() {
         return;
     }
     let Some((user, delta)) = crate::secure::padding_delta((*page).block_size, user_size) else {
@@ -1099,6 +1094,21 @@ pub unsafe fn write_padding(p: *mut u8, user_size: usize) {
         let n = delta.min(crate::MAX_ALIGN_SIZE);
         mem::fill(p.add(user), DEBUG_PADDING, n);
     }
+}
+
+/// Write the `{canary, delta}` trailer after a successful allocation (C `_mi_padding`).
+pub unsafe fn write_padding(p: *mut u8, user_size: usize) {
+    if p.is_null() {
+        return;
+    }
+    let page = page_map::get(p);
+    if page.is_null() || (*page).magic != PAGE_MAGIC || (*page).is_guarded() {
+        return;
+    }
+    if !is_block_start(page, p) {
+        return;
+    }
+    write_padding_on_page(page, p, user_size);
 }
 
 /// Stamp padding on a freshly popped block. No-op on null (OOM).
@@ -1214,11 +1224,54 @@ pub unsafe fn shrink_in_place(page: *mut Page, p: *mut u8, newsize: usize, usabl
 }
 
 /// Bytes charged to stats for this page (class / huge payload, not the user size).
+#[inline]
 pub unsafe fn stat_size(page: *mut Page) -> usize {
     if page.is_null() {
         return 0;
     }
+    if !(*page).is_guarded() {
+        return (*page).block_size;
+    }
     (*page).stat_size_ref(os::page_size())
+}
+
+/// Combined single-pass `usable_size` + `check_free` for callers that already
+/// validated `page` magic, `contains(page, p)`, and `is_block_start(page, p)`.
+/// Returns `Some(user_size)` if the block may be recycled, or `None` on double-free
+/// or corruption.
+#[inline]
+pub(crate) unsafe fn check_free_and_user(page: *mut Page, p: *mut u8) -> Option<usize> {
+    if (*page).is_guarded() {
+        let user = (*page).guarded_usable_size_addr(ptrx::addr(p), os::page_size());
+        return Some(user);
+    }
+    if (*page).block_size < PADDING_SIZE {
+        return None;
+    }
+    let bsize = (*page).block_size - PADDING_SIZE;
+    let pad = padding_ptr(page, p);
+    if (*pad).canary == CANARY_FREED {
+        os::eagain();
+        return None;
+    }
+    match decode_padding(page, p) {
+        Some((delta, _)) => {
+            let user = bsize - delta;
+            if padding_check_bytes() && (*page).capacity != 1 && delta != 0 {
+                let n = delta.min(crate::MAX_ALIGN_SIZE);
+                if !mem::eq_filled(p.add(user), DEBUG_PADDING, n) {
+                    os::efault_report();
+                    return None;
+                }
+            }
+            (*pad).canary = CANARY_FREED;
+            Some(user)
+        }
+        None => {
+            os::efault_report();
+            None
+        }
+    }
 }
 
 /// Verify padding, mark the canary as freed, and report overflow / double-free.

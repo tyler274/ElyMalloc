@@ -102,7 +102,16 @@ static VALUES: [AtomicI64; OPTION_COUNT] = unsafe { core::mem::zeroed() };
 static INIT_DONE: AtomicBool = AtomicBool::new(false);
 
 /// Load `MIMALLOC_*` from the environment once.
+#[inline]
 pub fn init() {
+    if INIT_DONE.load(Ordering::Acquire) {
+        return;
+    }
+    init_slow();
+}
+
+#[cold]
+fn init_slow() {
     if INIT_DONE.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -209,6 +218,7 @@ fn slot(option: i32) -> Option<&'static AtomicI64> {
 }
 
 /// `mi_option_get` / `mi_option_set`. Unknown indices are 0 / ignored.
+#[inline]
 pub fn get(option: i32) -> i64 {
     init();
     slot(option).map(|s| s.load(Ordering::Relaxed)).unwrap_or(0)

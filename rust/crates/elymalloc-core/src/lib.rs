@@ -177,10 +177,16 @@ pub const fn checked_align_up(x: usize, align: usize) -> Option<usize> {
 ///
 /// Idempotent and re-entrant. Nested allocation during init / TLS key
 /// creation / first thread-heap setup uses the bootstrap bump in [`alloc`].
+#[inline]
 pub fn init() {
     if INIT_DONE.load(Ordering::Acquire) {
         return;
     }
+    init_slow();
+}
+
+#[cold]
+fn init_slow() {
     let _g = INIT_LOCK.lock();
     if INIT_DONE.load(Ordering::Acquire) {
         return;

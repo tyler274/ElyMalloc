@@ -244,10 +244,9 @@ pub unsafe fn free(p: *mut u8) {
         return;
     }
     crate::profile::on_free(p);
-    let user = page::usable_size(page, p);
-    if !page::check_free(page, p) {
+    let Some(user) = page::check_free_and_user(page, p) else {
         return;
-    }
+    };
     if quarantine::zero_on_free() && user != 0 {
         mem::fill(p, 0, user);
     }
@@ -266,14 +265,30 @@ pub unsafe fn free(p: *mut u8) {
         page::destroy(page);
         return;
     }
+    // Avoid constructing the 1 KiB `quarantine::Insert<32>` stack frame on the
+    // default fast path when quarantine is disabled.
+    if quarantine::cap_bytes() == 0 {
+        recycle_block(page, p, owner);
+        return;
+    }
+    free_quarantine_slow(page, p, user, owner);
+}
+
+#[cold]
+unsafe fn free_quarantine_slow(
+    page: *mut page::Page,
+    p: *mut u8,
+    user: usize,
+    owner: *mut heap::ThreadHeap,
+) {
     match quarantine::push(p, user) {
         quarantine::Insert::Duplicate => {
             os::eagain();
         }
-        quarantine::Insert::Bypass => recycle_block(page, p),
+        quarantine::Insert::Bypass => recycle_block(page, p, owner),
         quarantine::Insert::BypassWith { evicted, n } => {
             recycle_slots(&evicted[..n]);
-            recycle_block(page, p);
+            recycle_block(page, p, owner);
         }
         quarantine::Insert::Held { evicted, n } => {
             recycle_slots(&evicted[..n]);
@@ -291,12 +306,13 @@ unsafe fn recycle_slots(slots: &[quarantine::Slot]) {
         if page.is_null() || (*page).magic != PAGE_MAGIC {
             continue;
         }
-        recycle_block(page, p);
+        let owner = (*page).heap.load(core::sync::atomic::Ordering::Acquire);
+        recycle_block(page, p, owner);
     }
 }
 
-unsafe fn recycle_block(page: *mut page::Page, p: *mut u8) {
-    let owner = (*page).heap.load(core::sync::atomic::Ordering::Acquire);
+#[inline]
+unsafe fn recycle_block(page: *mut page::Page, p: *mut u8, owner: *mut heap::ThreadHeap) {
     let h = tls::default_theap();
     if owner == h && !h.is_null() {
         page::push_local(page, p);

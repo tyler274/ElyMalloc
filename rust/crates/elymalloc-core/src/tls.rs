@@ -28,11 +28,18 @@ static DEFAULT_KEY: TlsSlot = TlsSlot::new();
 static DONE_KEY: TlsSlot = TlsSlot::new();
 static KEY_LOCK: SpinLock = SpinLock::new();
 
+#[inline]
 pub fn in_recursive_setup() -> bool {
+    let init_owner = INIT_OWNER.load(Ordering::Acquire);
+    let in_boot = IN_BOOTSTRAP.load(Ordering::Acquire);
+    let create_owner = CREATE_OWNER.load(Ordering::Acquire);
+    if init_owner == 0 && !in_boot && create_owner == 0 {
+        return false;
+    }
     let me = os::thread_id();
-    INIT_OWNER.load(Ordering::Acquire) == me
-        || (IN_BOOTSTRAP.load(Ordering::Acquire) && BOOTSTRAP_TID.load(Ordering::Acquire) == me)
-        || CREATE_OWNER.load(Ordering::Acquire) == me
+    init_owner == me
+        || (in_boot && BOOTSTRAP_TID.load(Ordering::Acquire) == me)
+        || create_owner == me
 }
 
 fn begin_bootstrap() {
@@ -111,10 +118,16 @@ pub fn is_thread_done() -> bool {
 }
 
 pub unsafe fn thread_heap() -> *mut ThreadHeap {
-    let me = os::thread_id();
-    if CREATE_OWNER.load(Ordering::Acquire) == me {
-        return ptr::null_mut();
-    }
+    let create_owner = CREATE_OWNER.load(Ordering::Acquire);
+    let me = if create_owner != 0 {
+        let id = os::thread_id();
+        if create_owner == id {
+            return ptr::null_mut();
+        }
+        id
+    } else {
+        0
+    };
     if is_thread_done() {
         return ptr::null_mut();
     }
@@ -122,6 +135,7 @@ pub unsafe fn thread_heap() -> *mut ThreadHeap {
     if let Some(h) = KEY.get_non_null::<ThreadHeap>() {
         return h.as_ptr();
     }
+    let me = if me != 0 { me } else { os::thread_id() };
     loop {
         if CREATE_OWNER.load(Ordering::Acquire) == me {
             return ptr::null_mut();

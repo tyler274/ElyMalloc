@@ -123,10 +123,10 @@ jobs:
         run: |
           set -euo pipefail
           for entry in \
-            "elymalloc:3.8.0" \
-            "elymalloc-atg-bounds:3.8.0" \
+            "elymalloc:3.8.1" \
+            "elymalloc-atg-bounds:3.8.1" \
             "vma-core:3.4.0" \
-            "elymalloc-c:3.8.0" \
+            "elymalloc-c:3.8.1" \
             "vma-c:3.4.0"
           do
             crate="${entry%%:*}"

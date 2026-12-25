@@ -425,12 +425,13 @@ unsafe fn maybe_deferred_free(h: *mut ThreadHeap) {
 }
 
 /// Allocate from the current page of `bin`, then other owned pages, then a new page.
-pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
+#[inline]
+pub(crate) unsafe fn malloc_bin_page(h: *mut ThreadHeap, bin: usize) -> (*mut u8, *mut Page) {
     let block_size = bin::bin_size(bin);
     let arena = (*h).arena;
     if !arena.is_null() && arena::is_valid(arena) && !(*arena).quota.try_charge(block_size) {
         os::enomem();
-        return ptr::null_mut();
+        return (ptr::null_mut(), ptr::null_mut());
     }
     let mut page = (*h).current[bin];
     if !page.is_null() {
@@ -439,7 +440,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
         if !p.is_null() {
             crate::stats::malloc_add(block_size);
             (*h).stats.add_malloc(block_size);
-            return p;
+            return (p, page);
         }
     }
     maybe_deferred_free(h);
@@ -455,7 +456,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
             (*h).current[bin] = page;
             crate::stats::malloc_add(block_size);
             (*h).stats.add_malloc(block_size);
-            return p;
+            return (p, page);
         }
         page = (*page).next;
         n = n.wrapping_add(1);
@@ -466,7 +467,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
     if !arena.is_null() && arena::is_valid(arena) && (*arena).quota.is_no_grow() {
         (*arena).quota.rollback_charge(block_size, true);
         os::enomem();
-        return ptr::null_mut();
+        return (ptr::null_mut(), ptr::null_mut());
     }
     page = new_page(h, bin, block_size);
     if page.is_null() {
@@ -474,7 +475,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
             (*arena).quota.rollback_charge(block_size, true);
         }
         os::enomem();
-        return ptr::null_mut();
+        return (ptr::null_mut(), ptr::null_mut());
     }
     sync_page_preserve(h, page);
     (*h).current[bin] = page;
@@ -491,7 +492,7 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
                 (*arena).quota.rollback_charge(block_size, true);
             }
             os::enomem();
-            return ptr::null_mut();
+            return (ptr::null_mut(), ptr::null_mut());
         }
         (*fresh).heap.store(h, Ordering::Release);
         (*fresh).subproc = (*h).subproc;
@@ -505,15 +506,15 @@ pub unsafe fn malloc_bin(h: *mut ThreadHeap, bin: usize) -> *mut u8 {
                 (*arena).quota.rollback_charge(block_size, true);
             }
             os::enomem();
-            return ptr::null_mut();
+            return (ptr::null_mut(), ptr::null_mut());
         }
         crate::stats::malloc_add(block_size);
         (*h).stats.add_malloc(block_size);
-        return p;
+        return (p, fresh);
     }
     crate::stats::malloc_add(block_size);
     (*h).stats.add_malloc(block_size);
-    p
+    (p, page)
 }
 
 /// Singleton page for objects above [`crate::LARGE_MAX_OBJ_SIZE`] or large alignment.
@@ -925,6 +926,20 @@ unsafe fn finish_user(th: *mut ThreadHeap, p: *mut u8, size: usize) -> *mut u8 {
     p
 }
 
+#[inline]
+unsafe fn finish_user_on_page(
+    th: *mut ThreadHeap,
+    page: *mut Page,
+    p: *mut u8,
+    size: usize,
+) -> *mut u8 {
+    if !p.is_null() {
+        page::write_padding_on_page(page, p, page::request_size(size));
+    }
+    crate::profile::on_malloc(th, p, size);
+    p
+}
+
 /// Allocate `size` bytes from `th` (C `_mi_theap_malloc`).
 pub unsafe fn theap_malloc(th: *mut ThreadHeap, size: usize) -> *mut u8 {
     if th.is_null() {
@@ -943,12 +958,13 @@ pub unsafe fn theap_malloc(th: *mut ThreadHeap, size: usize) -> *mut u8 {
     }
     let need = page::padded_need(size);
     let bin = bin::bin_for_size(need);
-    let p = if bin >= crate::BIN_HUGE {
-        malloc_huge(th, need.max(1), 16)
+    if bin >= crate::BIN_HUGE {
+        let p = malloc_huge(th, need.max(1), 16);
+        finish_user(th, p, size)
     } else {
-        malloc_bin(th, bin)
-    };
-    finish_user(th, p, size)
+        let (p, pg) = malloc_bin_page(th, bin);
+        finish_user_on_page(th, pg, p, size)
+    }
 }
 
 /// Aligned allocate. Size classes whose `block_size` is a multiple of `align`
@@ -990,11 +1006,10 @@ pub unsafe fn theap_malloc_aligned(th: *mut ThreadHeap, size: usize, align: usiz
         }
         let bs = bin::bin_size(bin);
         if bs.is_multiple_of(align) {
-            let p = malloc_bin(th, bin);
+            let (p, pg) = malloc_bin_page(th, bin);
             if p.is_null() || (p as usize).is_multiple_of(align) {
-                return finish_user(th, p, size);
+                return finish_user_on_page(th, pg, p, size);
             }
-            let pg = crate::page_map::get(p);
             crate::stats::malloc_sub((*pg).block_size);
             (*th).stats.sub_malloc((*pg).block_size);
             if !(*th).arena.is_null() && arena::is_valid((*th).arena) {
@@ -1470,7 +1485,10 @@ pub unsafe fn maybe_retire(h: *mut ThreadHeap, page: *mut Page) {
     if (*page).used != 0 {
         return;
     }
-    page::collect(page);
+    // Avoid an unconditional `LOCK XCHG` on `thread_free` when no remote frees are pending.
+    if !(*page).thread_free.load(Ordering::Relaxed).is_null() {
+        page::collect(page);
+    }
     if (*page).used != 0 {
         return;
     }
