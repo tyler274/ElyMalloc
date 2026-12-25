@@ -15,7 +15,7 @@ debug-fill = ["elymalloc-core/debug-fill"]
 secure = []
 
 [dependencies]
-elymalloc-core = { package = "elymalloc", version = "3.7.2", path = "../elymalloc-core" }
+elymalloc-core = { package = "elymalloc", version = "3.8.0", path = "../elymalloc-core" }
 libc.workspace = true
 
 [lib]

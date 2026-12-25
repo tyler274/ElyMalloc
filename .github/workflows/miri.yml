@@ -1,0 +1,46 @@
+name: Miri
+
+on:
+  pull_request:
+    branches: [main3]
+    paths:
+      - "rust/**"
+      - ".github/workflows/miri.yml"
+  push:
+    branches: [main3]
+    paths:
+      - "rust/**"
+      - ".github/workflows/miri.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miri-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  miri:
+    name: Miri Tree Borrows (leak check ON)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: nightly
+          components: miri, rust-src
+      - name: Miri Tree Borrows + strict provenance (elymalloc-atg-bounds)
+        working-directory: rust
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+        run: cargo +nightly miri test -p elymalloc-atg-bounds --lib -- --test-threads=1
+      - name: Miri Tree Borrows (elymalloc, all features)
+        working-directory: rust
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows"
+        run: cargo +nightly miri test -p elymalloc --all-features --lib -- --test-threads=1

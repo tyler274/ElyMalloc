@@ -23,7 +23,7 @@ Run `cargo add elymalloc` or add this dependency to your application's `Cargo.to
 
 ```toml
 [dependencies]
-elymalloc = "3.7.2"
+elymalloc = "3.8.0"
 ```
 
 Declare the allocator once in the final application, not in a reusable library:
