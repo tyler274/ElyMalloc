@@ -13,7 +13,7 @@
 ElyMalloc features Elysia's **Hi♪ Love Elf♥** motif (original fan-inspired artwork, not official HoYoverse assets).
 
 
-Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.7.2** (`libmimalloc.so.3`, `mi_*`), plus a pure-Rust AMD VMA **3.4** drop-in.
+Pure-Rust allocator (ElyMalloc) with a C ABI drop-in for C mimalloc **v3.7.2** (`libmimalloc.so.3`, `mi_*`), plus a pure-Rust AMD VMA **3.4** drop-in. Latest published GitHub Release: **`v3.8.2`** (`elymalloc` / `elymalloc-c` / `elymalloc-atg-bounds`; `vma-core` / `vma-c` stay at `3.4.0`), including `v3.8.1` Zen 5 **`19.0x-20.7x`** wall-clock / **`-36.3%` to `-41.3%`** instruction reductions (`#28`, `DAB-1148`) and `v3.8.2` EM-1/EM-2 concurrency hardening (`#29`, `DAB-1179`). See the [top-level README](../readme.md#elymalloc-v382-highlights-zen-5-performance--security-hardening) for the full table.
 
 Crate rustdocs (`//!` / `///`) are the per-module source of truth. This README is the operator map (build, NixOS, harness).
 

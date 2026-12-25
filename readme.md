@@ -27,6 +27,27 @@ Run `cargo add elymalloc` and follow the [Rust allocator quickstart](rust/crates
 The [Rust workspace guide](rust/README.md) covers the separate C ABI build and test harness.
 The upstream mimalloc documentation below describes the C implementation.
 
+### ElyMalloc `v3.8.2` Highlights (Zen 5 Performance & Security Hardening)
+
+Latest published GitHub Release: **`v3.8.2`** (`9b10c174`, `elymalloc` / `elymalloc-c` / `elymalloc-atg-bounds`; `vma-core` / `vma-c` stay at `3.4.0`, `MI_MALLOC_VERSION` stays `30702`).
+
+- **`v3.8.1` (`#28`, `2742c792`, `DAB-1148`) Zen 5 hot-path optimizations (`elymalloc-bench --release`, `PERF_COUNT_HW_INSTRUCTIONS`):**
+  Removed unconditional `xchg` in `options::init`, gated `quarantine` TLS ring behind `EVER_USED` and `cap_bytes() != 0`, short-circuited `profile` when no profiler is attached, guarded `stats::peak_add` `fetch_max`, checked owner atomics before `os::thread_id()`, and eliminated duplicate page/padding lookups.
+
+| Benchmark | `3.8.0` best wall (3 runs) / insns | `3.8.1` best wall (3 runs) / insns | Speedup (best) | Instruction delta |
+| --- | ---: | ---: | ---: | ---: |
+| `malloc-free-16` (2M) | 2087.4 ms / 2.210B | **108.2 ms** / **1.378B** | **19.3x** | **-37.6%** |
+| `malloc-free-64` (2M) | 2081.4 ms / 2.296B | **109.6 ms** / **1.428B** | **19.0x** | **-37.8%** |
+| `malloc-free-1024` (400k) | 410.3 ms / 424.4M | **20.4 ms** / **249.2M** | **20.2x** | **-41.3%** |
+| `malloc-free-65536` (20k) | 20.8 ms / 22.1M | **1.1 ms** / **13.2M** | **19.1x** | **-40.4%** |
+| `calloc-64` (400k) | 413.4 ms / 460.8M | **21.3 ms** / **287.2M** | **19.4x** | **-37.7%** |
+| `realloc-16-4096` (200k) | 450.6 ms / 511.2M | **21.8 ms** / **325.8M** | **20.7x** | **-36.3%** |
+
+- **`v3.8.2` (`#29`, `9b10c174`, `DAB-1179`) concurrency/ordering security hardening:**
+  - **EM-1 (`CWE-362`, `options.rs`):** Replaced `INIT_DONE: AtomicBool` with a 3-state `INIT_STATE: AtomicU8` (`UNINIT = 0`, `INITING = 1`, `DONE = 2`) using `AcqRel`/`Acquire` claim, spin-wait while `INITING`, and `Release` store of `DONE` only after all defaults and `apply_env()` complete (single `Acquire` load steady-state fast path preserved).
+  - **EM-2 (`heap.rs`):** Upgraded `(*page).thread_free.load(Ordering::Relaxed)` in `maybe_retire()` to `Ordering::Acquire` to synchronize-with remote `page::push_thread_free` `Release` stores.
+  - Verified with new Loom DPOR tests (`loom_options_3state_init_never_observes_zero` and `loom_maybe_retire_acquire_sees_remote_push_thread_free`).
+
 <img align="left" width="100" height="100" src="doc/mimalloc-logo.png"/>
 <div align="right">
 <sup> v3:</sup><a href="https://github.com/microsoft/mimalloc/actions/workflows/test.yaml"><img src="https://github.com/microsoft/mimalloc/actions/workflows/test.yaml/badge.svg?branch=dev3"/></a>
