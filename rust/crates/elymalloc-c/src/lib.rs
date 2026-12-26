@@ -135,12 +135,12 @@ unsafe fn emit_cstr(out: *mut c_void, arg: *mut c_void, msg: *const libc::c_char
 // Each function is a C ABI trampoline into `elymalloc_core`.
 // ---------------------------------------------------------------------------
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_malloc(size: usize) -> *mut c_void {
     pvoid(mi::malloc(size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_calloc(count: usize, size: usize) -> *mut c_void {
     if cabi_guards::checked_calloc_size(count, size).is_none() {
         report_enomem();
@@ -149,7 +149,7 @@ pub unsafe extern "C" fn mi_calloc(count: usize, size: usize) -> *mut c_void {
     pvoid(mi::calloc(count, size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_realloc(p: *mut c_void, newsize: usize) -> *mut c_void {
     if !p.is_null() && !cabi_guards::is_plausible_ptr_addr(p as usize) {
         report_einval();
@@ -162,7 +162,7 @@ pub unsafe extern "C" fn mi_realloc(p: *mut c_void, newsize: usize) -> *mut c_vo
     pvoid(mi::realloc(pu8(p), newsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reallocf(p: *mut c_void, newsize: usize) -> *mut c_void {
     if !p.is_null() && !cabi_guards::is_plausible_ptr_addr(p as usize) {
         report_einval();
@@ -178,7 +178,7 @@ pub unsafe extern "C" fn mi_reallocf(p: *mut c_void, newsize: usize) -> *mut c_v
     pvoid(mi::reallocf(pu8(p), newsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free(p: *mut c_void) {
     if !cabi_guards::is_plausible_ptr_addr(p as usize) {
         return;
@@ -186,37 +186,37 @@ pub unsafe extern "C" fn mi_free(p: *mut c_void) {
     mi::free(pu8(p));
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_expand(p: *mut c_void, newsize: usize) -> *mut c_void {
     pvoid(mi::expand(pu8(p), newsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_malloc_small(size: usize) -> *mut c_void {
     mi_malloc(size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_zalloc_small(size: usize) -> *mut c_void {
     mi_zalloc(size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_wmalloc_small(wsize: usize) -> *mut c_void {
     pvoid(mi::wmalloc_small(wsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_wzalloc_small(wsize: usize) -> *mut c_void {
     pvoid(mi::wzalloc_small(wsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_zalloc(size: usize) -> *mut c_void {
     pvoid(mi::calloc(1, size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_mallocn(count: usize, size: usize) -> *mut c_void {
     let Some(total) = count.checked_mul(size) else {
         return core::ptr::null_mut();
@@ -224,7 +224,7 @@ pub unsafe extern "C" fn mi_mallocn(count: usize, size: usize) -> *mut c_void {
     mi_malloc(total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_usable_size(p: *const c_void) -> usize {
     if !cabi_guards::is_plausible_ptr_addr(p as usize) {
         return 0;
@@ -232,57 +232,57 @@ pub unsafe extern "C" fn mi_usable_size(p: *const c_void) -> usize {
     mi::usable_size(p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_allocated_size(p: *const c_void) -> usize {
     mi::allocated_size(p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_good_size(size: usize) -> usize {
     mi::good_size(size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_size(p: *mut c_void, size: usize) {
     mi::free_size(pu8(p), size);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_sized(p: *mut c_void, size: usize) {
     mi::free_size(pu8(p), size);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_sized_aligned(p: *mut c_void, size: usize, alignment: usize) {
     mi::free_size_aligned(pu8(p), size, alignment);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_aligned_sized(p: *mut c_void, alignment: usize, size: usize) {
     mi::free_size_aligned(pu8(p), size, alignment);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_small(p: *mut c_void) {
     mi_free(p);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_small_nonnull(p: *mut c_void) {
     mi_free(p);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_small_local(p: *mut c_void) {
     mi_free(p);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_small_local_nonnull(p: *mut c_void) {
     mi_free(p);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void {
     let eff = if alignment == 0 { 16 } else { alignment };
     if !cabi_guards::is_valid_cabi_alignment(eff) {
@@ -296,7 +296,7 @@ pub unsafe extern "C" fn mi_malloc_aligned(size: usize, alignment: usize) -> *mu
     pvoid(mi::malloc_aligned(size, eff))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_zalloc_aligned(size: usize, alignment: usize) -> *mut c_void {
     let eff = if alignment == 0 { 16 } else { alignment };
     if !cabi_guards::is_valid_cabi_alignment(eff) {
@@ -314,7 +314,7 @@ pub unsafe extern "C" fn mi_zalloc_aligned(size: usize, alignment: usize) -> *mu
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_calloc_aligned(
     count: usize,
     size: usize,
@@ -327,7 +327,7 @@ pub unsafe extern "C" fn mi_calloc_aligned(
     mi_zalloc_aligned(total, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_realloc_aligned(
     p: *mut c_void,
     newsize: usize,
@@ -349,32 +349,32 @@ pub unsafe extern "C" fn mi_realloc_aligned(
     pvoid(mi::realloc_aligned(pu8(p), newsize, eff))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_strdup(s: *const libc::c_char) -> *mut libc::c_char {
     mi::strdup(s)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_strndup(s: *const libc::c_char, n: usize) -> *mut libc::c_char {
     mi::strndup(s, n)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_version() -> i32 {
     mi::VERSION
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_collect(force: bool) {
     mi::collect(force);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_process_init() {
     elymalloc_core::init();
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_process_done() {
     if elymalloc_core::mi_options::is_enabled(1) || elymalloc_core::mi_options::is_enabled(2) {
         // show_stats or verbose
@@ -382,18 +382,18 @@ pub unsafe extern "C" fn mi_process_done() {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_thread_init() {
     elymalloc_core::init();
     elymalloc_core::thread_init();
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_thread_done() {
     elymalloc_core::thread_done();
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_cfree(p: *mut c_void) -> bool {
     if p.is_null() {
         return true;
@@ -405,22 +405,22 @@ pub unsafe extern "C" fn mi_cfree(p: *mut c_void) -> bool {
     true
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_malloc_size(p: *const c_void) -> usize {
     mi::usable_size(p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_malloc_usable_size(p: *const c_void) -> usize {
     mi::usable_size(p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_malloc_good_size(size: usize) -> usize {
     mi::good_size(size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_posix_memalign(
     p: *mut *mut c_void,
     alignment: usize,
@@ -446,22 +446,22 @@ pub unsafe extern "C" fn mi_posix_memalign(
     rc
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_memalign(alignment: usize, size: usize) -> *mut c_void {
     pvoid(mi::memalign(alignment, size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_valloc(size: usize) -> *mut c_void {
     pvoid(mi::valloc(size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_pvalloc(size: usize) -> *mut c_void {
     pvoid(mi::pvalloc(size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_aligned_alloc(alignment: usize, size: usize) -> *mut c_void {
     if !cabi_guards::is_valid_cabi_alignment(alignment) {
         report_einval();
@@ -474,12 +474,12 @@ pub unsafe extern "C" fn mi_aligned_alloc(alignment: usize, size: usize) -> *mut
     pvoid(mi::aligned_alloc(alignment, size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reallocarray(p: *mut c_void, count: usize, size: usize) -> *mut c_void {
     pvoid(mi::reallocarray(pu8(p), count, size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reallocarr(ptrp: *mut *mut c_void, count: usize, size: usize) -> i32 {
     mi::reallocarr(ptrp as *mut *mut u8, count, size)
 }
@@ -573,7 +573,7 @@ unsafe fn try_malloc_aligned(size: usize, alignment: usize, nothrow: bool) -> *m
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_new(size: usize) -> *mut c_void {
     let p = try_malloc(size, false);
     if p.is_null() {
@@ -582,12 +582,12 @@ pub unsafe extern "C" fn mi_new(size: usize) -> *mut c_void {
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_new_nothrow(size: usize) -> *mut c_void {
     try_malloc(size, true)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_new_aligned(size: usize, alignment: usize) -> *mut c_void {
     let p = try_malloc_aligned(size, alignment, false);
     if p.is_null() {
@@ -596,12 +596,12 @@ pub unsafe extern "C" fn mi_new_aligned(size: usize, alignment: usize) -> *mut c
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_new_aligned_nothrow(size: usize, alignment: usize) -> *mut c_void {
     try_malloc_aligned(size, alignment, true)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_new_n(count: usize, size: usize) -> *mut c_void {
     let Some(total) = count.checked_mul(size) else {
         try_new_handler(false);
@@ -610,7 +610,7 @@ pub unsafe extern "C" fn mi_new_n(count: usize, size: usize) -> *mut c_void {
     mi_new(total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_alloc_new(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -634,7 +634,7 @@ pub unsafe extern "C" fn mi_heap_alloc_new(
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_alloc_new_n(
     heap: *mut elymalloc_core::Heap,
     count: usize,
@@ -668,7 +668,7 @@ unsafe fn theap_try_new(
     core::ptr::null_mut()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_alloc_new(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -684,7 +684,7 @@ pub unsafe extern "C" fn mi_theap_alloc_new(
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_alloc_new_n(
     theap: *mut elymalloc_core::Theap,
     count: usize,
@@ -697,7 +697,7 @@ pub unsafe extern "C" fn mi_theap_alloc_new_n(
     mi_theap_alloc_new(theap, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_alloc_new_nothrow(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -709,7 +709,7 @@ pub unsafe extern "C" fn mi_theap_alloc_new_nothrow(
     theap_try_new(theap, size, true)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_new_realloc(p: *mut c_void, newsize: usize) -> *mut c_void {
     let mut q = mi_realloc(p, newsize);
     if !q.is_null() || (p.is_null() && newsize == 0) {
@@ -730,7 +730,7 @@ pub unsafe extern "C" fn mi_new_realloc(p: *mut c_void, newsize: usize) -> *mut 
     q
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_new_reallocn(p: *mut c_void, count: usize, size: usize) -> *mut c_void {
     let Some(total) = count.checked_mul(size) else {
         try_new_handler(false);
@@ -739,7 +739,7 @@ pub unsafe extern "C" fn mi_new_reallocn(p: *mut c_void, count: usize, size: usi
     mi_new_realloc(p, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_malloc_aligned_at(
     size: usize,
     alignment: usize,
@@ -748,7 +748,7 @@ pub unsafe extern "C" fn mi_malloc_aligned_at(
     pvoid(mi::malloc_aligned_at(size, alignment, offset))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_zalloc_aligned_at(
     size: usize,
     alignment: usize,
@@ -761,7 +761,7 @@ pub unsafe extern "C" fn mi_zalloc_aligned_at(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_rezalloc_sized(
     p: *mut c_void,
     oldsize: usize,
@@ -770,7 +770,7 @@ pub unsafe extern "C" fn mi_rezalloc_sized(
     pvoid(mi::rezalloc_sized(pu8(p), oldsize, newsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_recalloc_sized(
     p: *mut c_void,
     oldcount: usize,
@@ -784,7 +784,7 @@ pub unsafe extern "C" fn mi_recalloc_sized(
     mi_rezalloc_sized(p, oldtotal, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_rezalloc_aligned_sized(
     p: *mut c_void,
     oldsize: usize,
@@ -799,7 +799,7 @@ pub unsafe extern "C" fn mi_rezalloc_aligned_sized(
     ))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_rezalloc_aligned_at_sized(
     p: *mut c_void,
     oldsize: usize,
@@ -816,7 +816,7 @@ pub unsafe extern "C" fn mi_rezalloc_aligned_at_sized(
     ))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_recalloc_aligned_sized(
     p: *mut c_void,
     oldcount: usize,
@@ -831,7 +831,7 @@ pub unsafe extern "C" fn mi_recalloc_aligned_sized(
     mi_rezalloc_aligned_sized(p, oldtotal, total, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_recalloc_aligned_at_sized(
     p: *mut c_void,
     oldcount: usize,
@@ -847,12 +847,12 @@ pub unsafe extern "C" fn mi_recalloc_aligned_at_sized(
     mi_rezalloc_aligned_at_sized(p, oldtotal, total, alignment, offset)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_rezalloc(p: *mut c_void, newsize: usize) -> *mut c_void {
     pvoid(mi::rezalloc(pu8(p), newsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_recalloc(p: *mut c_void, newcount: usize, size: usize) -> *mut c_void {
     let Some(total) = newcount.checked_mul(size) else {
         return core::ptr::null_mut();
@@ -860,7 +860,7 @@ pub unsafe extern "C" fn mi_recalloc(p: *mut c_void, newcount: usize, size: usiz
     mi_rezalloc(p, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_rezalloc_aligned(
     p: *mut c_void,
     newsize: usize,
@@ -869,7 +869,7 @@ pub unsafe extern "C" fn mi_rezalloc_aligned(
     pvoid(mi::rezalloc_aligned(pu8(p), newsize, alignment))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_rezalloc_aligned_at(
     p: *mut c_void,
     newsize: usize,
@@ -879,7 +879,7 @@ pub unsafe extern "C" fn mi_rezalloc_aligned_at(
     pvoid(mi::rezalloc_aligned_at(pu8(p), newsize, alignment, offset))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_recalloc_aligned(
     p: *mut c_void,
     newcount: usize,
@@ -892,7 +892,7 @@ pub unsafe extern "C" fn mi_recalloc_aligned(
     mi_rezalloc_aligned(p, total, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_recalloc_aligned_at(
     p: *mut c_void,
     newcount: usize,
@@ -906,17 +906,17 @@ pub unsafe extern "C" fn mi_recalloc_aligned_at(
     mi_rezalloc_aligned_at(p, total, alignment, offset)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_umalloc(size: usize, block_size: *mut usize) -> *mut c_void {
     pvoid(mi::umalloc(size, block_size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_uzalloc(size: usize, block_size: *mut usize) -> *mut c_void {
     pvoid(mi::uzalloc(size, block_size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_ucalloc(
     count: usize,
     size: usize,
@@ -932,7 +932,7 @@ pub unsafe extern "C" fn mi_ucalloc(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_urealloc(
     p: *mut c_void,
     newsize: usize,
@@ -942,7 +942,7 @@ pub unsafe extern "C" fn mi_urealloc(
     pvoid(mi::urealloc(pu8(p), newsize, pre, post))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_urealloc_aligned(
     p: *mut c_void,
     newsize: usize,
@@ -953,12 +953,12 @@ pub unsafe extern "C" fn mi_urealloc_aligned(
     pvoid(mi::urealloc_aligned(pu8(p), newsize, alignment, pre, post))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_ufree(p: *mut c_void, block_size: *mut usize) {
     mi::ufree(pu8(p), block_size);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_realpath(
     fname: *const libc::c_char,
     resolved_name: *mut libc::c_char,
@@ -966,38 +966,38 @@ pub unsafe extern "C" fn mi_realpath(
     mi::realpath(fname, resolved_name)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reserve_os_memory(size: usize, commit: bool, allow_large: bool) -> i32 {
     mi::reserve_os_memory(size, commit, allow_large)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_new() -> *mut elymalloc_core::Heap {
     elymalloc_core::heap_new()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_new_qsbr() -> *mut elymalloc_core::Heap {
     elymalloc_core::report_error(elymalloc_core::ENOSYS);
     core::ptr::null_mut()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_delete(heap: *mut elymalloc_core::Heap) {
     elymalloc_core::heap_delete(heap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_destroy(heap: *mut elymalloc_core::Heap) {
     elymalloc_core::heap_destroy(heap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_thread_heap_release(heap: *mut elymalloc_core::Heap) {
     elymalloc_core::thread_heap_release(heap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_set_debug_fill_preserve(
     heap: *mut elymalloc_core::Heap,
     preserve: usize,
@@ -1005,12 +1005,12 @@ pub unsafe extern "C" fn mi_heap_set_debug_fill_preserve(
     elymalloc_core::heap_set_debug_fill_preserve(heap, preserve);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_collect(heap: *mut elymalloc_core::Heap, force: bool) {
     elymalloc_core::heap_collect(heap, force);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_malloc(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -1018,7 +1018,7 @@ pub unsafe extern "C" fn mi_heap_malloc(
     pvoid(elymalloc_core::heap_malloc(heap, size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_zalloc(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -1030,7 +1030,7 @@ pub unsafe extern "C" fn mi_heap_zalloc(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_calloc(
     heap: *mut elymalloc_core::Heap,
     count: usize,
@@ -1042,7 +1042,7 @@ pub unsafe extern "C" fn mi_heap_calloc(
     mi_heap_zalloc(heap, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_malloc_aligned(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -1051,7 +1051,7 @@ pub unsafe extern "C" fn mi_heap_malloc_aligned(
     pvoid(elymalloc_core::heap_malloc_aligned(heap, size, alignment))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_malloc_aligned_at(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -1063,7 +1063,7 @@ pub unsafe extern "C" fn mi_heap_malloc_aligned_at(
     ))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_realloc(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -1085,7 +1085,7 @@ pub unsafe extern "C" fn mi_heap_realloc(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_malloc_small(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -1093,7 +1093,7 @@ pub unsafe extern "C" fn mi_heap_malloc_small(
     mi_heap_malloc(heap, size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_zalloc_small(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -1101,7 +1101,7 @@ pub unsafe extern "C" fn mi_heap_zalloc_small(
     mi_heap_zalloc(heap, size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_mallocn(
     heap: *mut elymalloc_core::Heap,
     count: usize,
@@ -1110,17 +1110,17 @@ pub unsafe extern "C" fn mi_heap_mallocn(
     mi_heap_calloc(heap, count, size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_main() -> *mut elymalloc_core::Heap {
     elymalloc_core::heap_main()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_of(p: *const c_void) -> *mut elymalloc_core::Heap {
     elymalloc_core::heap_of(p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_contains(
     heap: *const elymalloc_core::Heap,
     p: *const c_void,
@@ -1128,17 +1128,17 @@ pub unsafe extern "C" fn mi_heap_contains(
     elymalloc_core::heap_contains(heap, p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_any_heap_contains(p: *const c_void) -> bool {
     elymalloc_core::any_heap_contains(p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_check_owned(p: *const c_void) -> bool {
     mi_any_heap_contains(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_set_numa_affinity(
     heap: *mut elymalloc_core::Heap,
     numa_node: i32,
@@ -1146,60 +1146,60 @@ pub unsafe extern "C" fn mi_heap_set_numa_affinity(
     elymalloc_core::heap_set_numa_affinity(heap, numa_node);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_theap(
     heap: *mut elymalloc_core::Heap,
 ) -> *mut elymalloc_core::Theap {
     elymalloc_core::heap_theap(heap)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_get_theap(
     heap: *mut elymalloc_core::Heap,
 ) -> *mut elymalloc_core::Theap {
     elymalloc_core::heap_theap(heap)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_get_heap(
     theap: *const elymalloc_core::Theap,
 ) -> *mut elymalloc_core::Heap {
     elymalloc_core::theap_get_heap(theap)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_delete(theap: *mut elymalloc_core::Theap) {
     elymalloc_core::theap_delete(theap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_quiescent_abandon(theap: *mut elymalloc_core::Theap) {
     elymalloc_core::theap_quiescent_abandon(theap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_thread_id_of(p: *const c_void) -> usize {
     elymalloc_core::thread_id_of(p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_get_default() -> *mut elymalloc_core::Theap {
     elymalloc_core::theap_get_default()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_set_default(
     theap: *mut elymalloc_core::Theap,
 ) -> *mut elymalloc_core::Theap {
     elymalloc_core::theap_set_default(theap)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_collect(theap: *mut elymalloc_core::Theap, force: bool) {
     elymalloc_core::theap_collect(theap, force);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_malloc(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -1207,7 +1207,7 @@ pub unsafe extern "C" fn mi_theap_malloc(
     pvoid(elymalloc_core::theap_malloc(theap, size))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_zalloc(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -1219,7 +1219,7 @@ pub unsafe extern "C" fn mi_theap_zalloc(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_calloc(
     theap: *mut elymalloc_core::Theap,
     count: usize,
@@ -1231,7 +1231,7 @@ pub unsafe extern "C" fn mi_theap_calloc(
     mi_theap_zalloc(theap, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_malloc_small(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -1239,7 +1239,7 @@ pub unsafe extern "C" fn mi_theap_malloc_small(
     mi_theap_malloc(theap, size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_zalloc_small(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -1247,7 +1247,7 @@ pub unsafe extern "C" fn mi_theap_zalloc_small(
     mi_theap_zalloc(theap, size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_wmalloc_small(
     theap: *mut elymalloc_core::Theap,
     wsize: usize,
@@ -1255,7 +1255,7 @@ pub unsafe extern "C" fn mi_theap_wmalloc_small(
     pvoid(elymalloc_core::theap_wmalloc_small(theap, wsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_wzalloc_small(
     theap: *mut elymalloc_core::Theap,
     wsize: usize,
@@ -1263,7 +1263,7 @@ pub unsafe extern "C" fn mi_theap_wzalloc_small(
     pvoid(elymalloc_core::theap_wzalloc_small(theap, wsize))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_malloc_aligned(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -1272,7 +1272,7 @@ pub unsafe extern "C" fn mi_theap_malloc_aligned(
     pvoid(elymalloc_core::theap_malloc_aligned(theap, size, alignment))
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_zalloc_aligned(
     theap: *mut elymalloc_core::Theap,
     size: usize,
@@ -1285,7 +1285,7 @@ pub unsafe extern "C" fn mi_theap_zalloc_aligned(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_realloc(
     theap: *mut elymalloc_core::Theap,
     p: *mut c_void,
@@ -1307,7 +1307,7 @@ pub unsafe extern "C" fn mi_theap_realloc(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_rezalloc_sized(
     theap: *mut elymalloc_core::Theap,
     p: *mut c_void,
@@ -1335,7 +1335,7 @@ pub unsafe extern "C" fn mi_theap_rezalloc_sized(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_rezalloc(
     theap: *mut elymalloc_core::Theap,
     p: *mut c_void,
@@ -1344,7 +1344,7 @@ pub unsafe extern "C" fn mi_theap_rezalloc(
     mi_theap_rezalloc_sized(theap, p, usize::MAX, newsize)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_realloc_aligned(
     theap: *mut elymalloc_core::Theap,
     p: *mut c_void,
@@ -1367,7 +1367,7 @@ pub unsafe extern "C" fn mi_theap_realloc_aligned(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_rezalloc_aligned_sized(
     theap: *mut elymalloc_core::Theap,
     p: *mut c_void,
@@ -1396,7 +1396,7 @@ pub unsafe extern "C" fn mi_theap_rezalloc_aligned_sized(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_rezalloc_aligned(
     theap: *mut elymalloc_core::Theap,
     p: *mut c_void,
@@ -1406,7 +1406,7 @@ pub unsafe extern "C" fn mi_theap_rezalloc_aligned(
     mi_theap_rezalloc_aligned_sized(theap, p, usize::MAX, newsize, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_guarded_set_sample_rate(
     theap: *mut elymalloc_core::Theap,
     sample_rate: usize,
@@ -1415,7 +1415,7 @@ pub unsafe extern "C" fn mi_theap_guarded_set_sample_rate(
     elymalloc_core::theap_guarded_set_sample_rate(theap, sample_rate, seed);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_guarded_set_size_bound(
     theap: *mut elymalloc_core::Theap,
     min: usize,
@@ -1424,7 +1424,7 @@ pub unsafe extern "C" fn mi_theap_guarded_set_size_bound(
     elymalloc_core::theap_guarded_set_size_bound(theap, min, max);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reserve_os_memory_ex(
     size: usize,
     commit: bool,
@@ -1440,37 +1440,37 @@ pub unsafe extern "C" fn mi_reserve_os_memory_ex(
     rc
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_new_in_arena(arena_id: *mut c_void) -> *mut elymalloc_core::Heap {
     elymalloc_core::heap_new_in_arena(arena_id as *mut elymalloc_core::Arena)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_arena_area(arena_id: *mut c_void, size: *mut usize) -> *mut c_void {
     elymalloc_core::mi_arena::area(arena_id as *const elymalloc_core::Arena, size) as *mut c_void
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_arena_contains(arena_id: *mut c_void, p: *const c_void) -> bool {
     elymalloc_core::mi_arena::contains(arena_id as *const elymalloc_core::Arena, p as *const u8)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_arena_min_alignment() -> usize {
     elymalloc_core::mi_arena::ARENA_MIN_ALIGN
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_arena_max_object_size() -> usize {
     elymalloc_core::LARGE_MAX_OBJ_SIZE
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_is_redirected() -> bool {
     false
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_visit_blocks(
     heap: *mut elymalloc_core::Heap,
     visit_blocks: bool,
@@ -1480,7 +1480,7 @@ pub unsafe extern "C" fn mi_heap_visit_blocks(
     elymalloc_core::heap_visit_blocks(heap, visit_blocks, visitor, arg)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_visit_abandoned_blocks(
     heap: *mut elymalloc_core::Heap,
     visit_blocks: bool,
@@ -1490,7 +1490,7 @@ pub unsafe extern "C" fn mi_heap_visit_abandoned_blocks(
     elymalloc_core::heap_visit_abandoned_blocks(heap, visit_blocks, visitor, arg)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_visit_blocks(
     theap: *const elymalloc_core::Theap,
     visit_blocks: bool,
@@ -1505,7 +1505,7 @@ pub unsafe extern "C" fn mi_theap_visit_blocks(
     )
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_manage_os_memory(
     start: *mut c_void,
     size: usize,
@@ -1526,7 +1526,7 @@ pub unsafe extern "C" fn mi_manage_os_memory(
     )
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_manage_os_memory_ex(
     start: *mut c_void,
     size: usize,
@@ -1554,32 +1554,32 @@ pub unsafe extern "C" fn mi_manage_os_memory_ex(
     ok
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_main() -> elymalloc_core::SubprocId {
     elymalloc_core::mi_subproc::main()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_current() -> elymalloc_core::SubprocId {
     elymalloc_core::mi_subproc::current()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_new() -> elymalloc_core::SubprocId {
     elymalloc_core::mi_subproc::new()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_destroy(subproc: elymalloc_core::SubprocId) {
     elymalloc_core::mi_subproc::destroy(subproc);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_add_current_thread(subproc: elymalloc_core::SubprocId) {
     elymalloc_core::mi_subproc::add_current_thread(subproc);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_visit_heaps(
     subproc: elymalloc_core::SubprocId,
     visitor: Option<elymalloc_core::mi_subproc::HeapVisitFun>,
@@ -1588,7 +1588,7 @@ pub unsafe extern "C" fn mi_subproc_visit_heaps(
     elymalloc_core::mi_subproc::visit_heaps(subproc, visitor, arg)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages_at(
     pages: usize,
     numa_node: i32,
@@ -1604,7 +1604,7 @@ pub unsafe extern "C" fn mi_reserve_huge_os_pages_at(
 }
 
 /// C: split `pages` evenly over `numa_nodes` (0 = detected node count).
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages_interleave(
     pages: usize,
     numa_nodes: usize,
@@ -1615,7 +1615,7 @@ pub unsafe extern "C" fn mi_reserve_huge_os_pages_interleave(
 
 /// C: real 1 GiB (or 2 MiB fallback) hugetlb pages bound to `numa_node`;
 /// `ENOMEM` when the OS has none configured (no silent normal-page fallback).
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages_at_ex(
     pages: usize,
     numa_node: i32,
@@ -1643,7 +1643,7 @@ pub unsafe extern "C" fn mi_reserve_huge_os_pages_at_ex(
 }
 
 /// Deprecated C API: interleave over all nodes, `max_secs` as the timeout.
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reserve_huge_os_pages(
     pages: usize,
     max_secs: f64,
@@ -1664,33 +1664,33 @@ pub unsafe extern "C" fn mi_reserve_huge_os_pages(
     rc
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_register_deferred_free(f: *mut c_void, arg: *mut c_void) {
     elymalloc_core::hooks::register_deferred_free(f, arg);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_register_output(f: *mut c_void, arg: *mut c_void) {
     OUT_FN.store(f as *mut (), Ordering::Release);
     OUT_ARG.store(arg, Ordering::Release);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_register_error(f: *mut c_void, arg: *mut c_void) {
     elymalloc_core::hooks::register_error(f, arg);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_thread_set_in_threadpool() {
     elymalloc_core::theap_set_in_threadpool(elymalloc_core::theap_get_default());
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_collect_reduce(target_thread_owned: usize) {
     elymalloc_core::collect_reduce(target_thread_owned);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_process_info(
     elapsed_msecs: *mut usize,
     user_msecs: *mut usize,
@@ -1756,12 +1756,12 @@ pub unsafe extern "C" fn mi_process_info(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_process_info_print() {
     mi_process_info_print_out(core::ptr::null_mut(), core::ptr::null_mut());
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_process_info_print_out(out: *mut c_void, arg: *mut c_void) {
     let mut elapsed = 0usize;
     let mut user = 0usize;
@@ -1797,7 +1797,7 @@ pub unsafe extern "C" fn mi_process_info_print_out(out: *mut c_void, arg: *mut c
     emit_cstr(out, arg, buf.as_ptr());
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_options_print_out(out: *mut c_void, arg: *mut c_void) {
     let mut buf = [0 as libc::c_char; 128];
     libc::snprintf(
@@ -1829,12 +1829,12 @@ pub unsafe extern "C" fn mi_options_print_out(out: *mut c_void, arg: *mut c_void
     }
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_reallocn(p: *mut c_void, count: usize, size: usize) -> *mut c_void {
     mi_reallocarray(p, count, size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_calloc_aligned_at(
     count: usize,
     size: usize,
@@ -1860,7 +1860,7 @@ pub unsafe extern "C" fn mi_calloc_aligned_at(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_realloc_aligned_at(
     p: *mut c_void,
     newsize: usize,
@@ -1899,7 +1899,7 @@ pub unsafe extern "C" fn mi_realloc_aligned_at(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_strdup(
     heap: *mut elymalloc_core::Heap,
     s: *const libc::c_char,
@@ -1915,7 +1915,7 @@ pub unsafe extern "C" fn mi_heap_strdup(
     d
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_strndup(
     heap: *mut elymalloc_core::Heap,
     s: *const libc::c_char,
@@ -1936,7 +1936,7 @@ pub unsafe extern "C" fn mi_heap_strndup(
     d
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_realpath(
     heap: *mut elymalloc_core::Heap,
     fname: *const libc::c_char,
@@ -1962,7 +1962,7 @@ pub unsafe extern "C" fn mi_heap_realpath(
     }
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_reallocn(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -1975,7 +1975,7 @@ pub unsafe extern "C" fn mi_heap_reallocn(
     mi_heap_realloc(heap, p, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_reallocf(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -1988,7 +1988,7 @@ pub unsafe extern "C" fn mi_heap_reallocf(
     q
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_zalloc_aligned(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -2001,7 +2001,7 @@ pub unsafe extern "C" fn mi_heap_zalloc_aligned(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_rezalloc_sized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2029,7 +2029,7 @@ pub unsafe extern "C" fn mi_heap_rezalloc_sized(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_rezalloc(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2038,7 +2038,7 @@ pub unsafe extern "C" fn mi_heap_rezalloc(
     mi_heap_rezalloc_sized(heap, p, usize::MAX, newsize)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_recalloc_sized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2053,7 +2053,7 @@ pub unsafe extern "C" fn mi_heap_recalloc_sized(
     mi_heap_rezalloc_sized(heap, p, oldtotal, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_rezalloc_aligned_sized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2064,7 +2064,7 @@ pub unsafe extern "C" fn mi_heap_rezalloc_aligned_sized(
     mi_heap_rezalloc_aligned_at_sized(heap, p, oldsize, newsize, alignment, 0)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_rezalloc_aligned_at_sized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2094,7 +2094,7 @@ pub unsafe extern "C" fn mi_heap_rezalloc_aligned_at_sized(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_recalloc_aligned_sized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2110,7 +2110,7 @@ pub unsafe extern "C" fn mi_heap_recalloc_aligned_sized(
     mi_heap_rezalloc_aligned_sized(heap, p, oldtotal, total, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_recalloc_aligned_at_sized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2127,7 +2127,7 @@ pub unsafe extern "C" fn mi_heap_recalloc_aligned_at_sized(
     mi_heap_rezalloc_aligned_at_sized(heap, p, oldtotal, total, alignment, offset)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_zalloc_aligned_at(
     heap: *mut elymalloc_core::Heap,
     size: usize,
@@ -2141,7 +2141,7 @@ pub unsafe extern "C" fn mi_heap_zalloc_aligned_at(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_calloc_aligned(
     heap: *mut elymalloc_core::Heap,
     count: usize,
@@ -2154,7 +2154,7 @@ pub unsafe extern "C" fn mi_heap_calloc_aligned(
     mi_heap_zalloc_aligned(heap, total, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_calloc_aligned_at(
     heap: *mut elymalloc_core::Heap,
     count: usize,
@@ -2168,7 +2168,7 @@ pub unsafe extern "C" fn mi_heap_calloc_aligned_at(
     mi_heap_zalloc_aligned_at(heap, total, alignment, offset)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_realloc_aligned(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2178,7 +2178,7 @@ pub unsafe extern "C" fn mi_heap_realloc_aligned(
     mi_heap_realloc_aligned_at(heap, p, newsize, alignment, 0)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_realloc_aligned_at(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2207,7 +2207,7 @@ pub unsafe extern "C" fn mi_heap_realloc_aligned_at(
     pvoid(q)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_recalloc(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2220,7 +2220,7 @@ pub unsafe extern "C" fn mi_heap_recalloc(
     mi_heap_rezalloc(heap, p, total)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_rezalloc_aligned(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2230,7 +2230,7 @@ pub unsafe extern "C" fn mi_heap_rezalloc_aligned(
     mi_heap_rezalloc_aligned_at(heap, p, newsize, alignment, 0)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_rezalloc_aligned_at(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2249,7 +2249,7 @@ pub unsafe extern "C" fn mi_heap_rezalloc_aligned_at(
     q
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_recalloc_aligned(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2263,7 +2263,7 @@ pub unsafe extern "C" fn mi_heap_recalloc_aligned(
     mi_heap_rezalloc_aligned(heap, p, total, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_recalloc_aligned_at(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2278,7 +2278,7 @@ pub unsafe extern "C" fn mi_heap_recalloc_aligned_at(
     mi_heap_rezalloc_aligned_at(heap, p, total, alignment, offset)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_umalloc_aligned(
     size: usize,
     alignment: usize,
@@ -2291,7 +2291,7 @@ pub unsafe extern "C" fn mi_umalloc_aligned(
     pvoid(p)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_uzalloc_aligned(
     size: usize,
     alignment: usize,
@@ -2304,12 +2304,12 @@ pub unsafe extern "C" fn mi_uzalloc_aligned(
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_umalloc_small(size: usize, block_size: *mut usize) -> *mut c_void {
     mi_umalloc(size, block_size)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_uzalloc_small(size: usize, block_size: *mut usize) -> *mut c_void {
     let p = mi_umalloc(size, block_size);
     if !p.is_null() {
@@ -2318,7 +2318,7 @@ pub unsafe extern "C" fn mi_uzalloc_small(size: usize, block_size: *mut usize) -
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_aligned(p: *mut c_void, _alignment: usize) {
     mi_free(p);
 }
@@ -2340,12 +2340,12 @@ unsafe fn print_stats(stats: &elymalloc_core::Stats, out: *mut c_void, arg: *mut
     emit_cstr(out, arg, buf.as_ptr());
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_print(out: *mut c_void) {
     mi_stats_print_out(out, core::ptr::null_mut());
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_print_out(out: *mut c_void, arg: *mut c_void) {
     let mut stats = core::mem::zeroed();
     if !mi_stats_get(&mut stats) {
@@ -2354,12 +2354,12 @@ pub unsafe extern "C" fn mi_stats_print_out(out: *mut c_void, arg: *mut c_void) 
     print_stats(&stats, out, arg);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_reset() {
     elymalloc_core::mi_stats::reset();
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_get(stats: *mut elymalloc_core::Stats) -> bool {
     if stats.is_null() {
         return false;
@@ -2368,7 +2368,7 @@ pub unsafe extern "C" fn mi_stats_get(stats: *mut elymalloc_core::Stats) -> bool
     true
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_options_print() {
     mi_options_print_out(core::ptr::null_mut(), core::ptr::null_mut());
 }
@@ -2409,12 +2409,12 @@ unsafe extern "C" fn arena_print_visitor(a: *mut elymalloc_core::Arena, arg: *mu
     true
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_debug_show_arenas() {
     mi_arenas_print();
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_arenas_print() {
     let mut ctx = ArenaPrintCtx {
         out: core::ptr::null_mut(),
@@ -2427,34 +2427,34 @@ pub unsafe extern "C" fn mi_arenas_print() {
     );
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_arenas_purge() {
     elymalloc_core::arenas_purge();
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 #[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_set(option: i32, value: libc::c_long) {
     elymalloc_core::mi_options::set(option, value as i64);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 #[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_set_default(option: i32, value: libc::c_long) {
     elymalloc_core::mi_options::set(option, value as i64);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_option_enable(option: i32) {
     elymalloc_core::mi_options::enable(option);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_option_disable(option: i32) {
     elymalloc_core::mi_options::disable(option);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_option_set_enabled(option: i32, enable: bool) {
     if enable {
         elymalloc_core::mi_options::enable(option);
@@ -2463,17 +2463,17 @@ pub unsafe extern "C" fn mi_option_set_enabled(option: i32, enable: bool) {
     }
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_option_is_enabled(option: i32) -> bool {
     elymalloc_core::mi_options::is_enabled(option)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_option_get(option: i32) -> libc::c_long {
     elymalloc_core::mi_options::get(option) as libc::c_long
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 #[allow(clippy::unnecessary_cast)] // c_long is i64 on LP64 Linux, i32 on LLP64 Windows.
 pub unsafe extern "C" fn mi_option_get_clamp(
     option: i32,
@@ -2483,27 +2483,27 @@ pub unsafe extern "C" fn mi_option_get_clamp(
     elymalloc_core::mi_options::clamp(option, min as i64, max as i64) as libc::c_long
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_option_get_size(option: i32) -> usize {
     elymalloc_core::mi_options::get_size(option)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_arena_min_size() -> usize {
     elymalloc_core::mi_arena::ARENA_MIN_SIZE
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_is_in_heap_region(p: *const c_void) -> bool {
     mi::usable_size(p as *const u8) != 0 || p.is_null()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_option_set_enabled_default(option: i32, enable: bool) {
     mi_option_set_enabled(option, enable);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi__expand(p: *mut c_void, newsize: usize) -> *mut c_void {
     let q = mi_expand(p, newsize);
     if q.is_null() {
@@ -2512,7 +2512,7 @@ pub unsafe extern "C" fn mi__expand(p: *mut c_void, newsize: usize) -> *mut c_vo
     q
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_aligned_recalloc(
     p: *mut c_void,
     newcount: usize,
@@ -2522,7 +2522,7 @@ pub unsafe extern "C" fn mi_aligned_recalloc(
     mi_recalloc_aligned(p, newcount, size, alignment)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_aligned_offset_recalloc(
     p: *mut c_void,
     newcount: usize,
@@ -2533,17 +2533,17 @@ pub unsafe extern "C" fn mi_aligned_offset_recalloc(
     mi_recalloc_aligned_at(p, newcount, size, alignment, offset)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_free_size_aligned(p: *mut c_void, size: usize, alignment: usize) {
     mi::free_size_aligned(pu8(p), size, alignment);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_mbsdup(s: *const u8) -> *mut u8 {
     mi_strdup(s as *const libc::c_char) as *mut u8
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_wcsdup(s: *const libc::wchar_t) -> *mut libc::wchar_t {
     if s.is_null() {
         return core::ptr::null_mut();
@@ -2560,7 +2560,7 @@ pub unsafe extern "C" fn mi_wcsdup(s: *const libc::wchar_t) -> *mut libc::wchar_
     p
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_dupenv_s(
     buf: *mut *mut libc::c_char,
     size: *mut usize,
@@ -2587,7 +2587,7 @@ pub unsafe extern "C" fn mi_dupenv_s(
     0
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_wdupenv_s(
     buf: *mut *mut libc::wchar_t,
     size: *mut usize,
@@ -2603,7 +2603,7 @@ pub unsafe extern "C" fn mi_wdupenv_s(
     libc::EINVAL
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_manage_memory(
     start: *mut c_void,
     size: usize,
@@ -2628,7 +2628,7 @@ pub unsafe extern "C" fn mi_manage_memory(
     )
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_unsafe_heap_page_is_under_utilized(
     heap: *mut elymalloc_core::Heap,
     p: *mut c_void,
@@ -2637,12 +2637,12 @@ pub unsafe extern "C" fn mi_unsafe_heap_page_is_under_utilized(
     elymalloc_core::page_is_under_utilized(heap, p as *const u8, perc_threshold)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_merge() {
     elymalloc_core::stats_merge();
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_thread_stats_print_out(out: *mut c_void, arg: *mut c_void) {
     let mut stats = core::mem::zeroed();
     if !mi_theap_stats_get(mi_theap_get_default(), &mut stats) {
@@ -2651,17 +2651,17 @@ pub unsafe extern "C" fn mi_thread_stats_print_out(out: *mut c_void, arg: *mut c
     print_stats(&stats, out, arg);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_stats_merge_to_subproc(heap: *mut elymalloc_core::Heap) {
     elymalloc_core::heap_stats_merge_to_subproc(heap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_get_bin_size(bin: usize) -> usize {
     elymalloc_core::mi_stats::get_bin_size(bin)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_stats_get(
     heap: *mut elymalloc_core::Heap,
     stats: *mut elymalloc_core::Stats,
@@ -2669,7 +2669,7 @@ pub unsafe extern "C" fn mi_heap_stats_get(
     elymalloc_core::heap_stats_get(heap, stats)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_stats_get(
     theap: *mut elymalloc_core::Theap,
     stats: *mut elymalloc_core::Stats,
@@ -2677,12 +2677,12 @@ pub unsafe extern "C" fn mi_theap_stats_get(
     elymalloc_core::theap_stats_get(theap, stats)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_theap_stats_merge_to_heap(theap: *mut elymalloc_core::Theap) {
     elymalloc_core::theap_stats_merge_to_heap(theap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_stats_get(
     subproc: elymalloc_core::SubprocId,
     stats: *mut elymalloc_core::Stats,
@@ -2690,7 +2690,7 @@ pub unsafe extern "C" fn mi_subproc_stats_get(
     elymalloc_core::mi_subproc::stats_get(subproc, stats, false)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_stats_get_exclusive(
     subproc: elymalloc_core::SubprocId,
     stats: *mut elymalloc_core::Stats,
@@ -2737,7 +2737,7 @@ unsafe fn stats_as_json(
     buf
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_as_json(
     stats: *mut elymalloc_core::Stats,
     buf_size: usize,
@@ -2746,7 +2746,7 @@ pub unsafe extern "C" fn mi_stats_as_json(
     stats_as_json(stats, buf_size, buf)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_stats_get_json(
     buf_size: usize,
     buf: *mut libc::c_char,
@@ -2758,7 +2758,7 @@ pub unsafe extern "C" fn mi_stats_get_json(
     stats_as_json(&mut stats, buf_size, buf)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_stats_get_json(
     heap: *mut elymalloc_core::Heap,
     buf_size: usize,
@@ -2771,7 +2771,7 @@ pub unsafe extern "C" fn mi_heap_stats_get_json(
     stats_as_json(&mut stats, buf_size, buf)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_stats_get_json(
     subproc: elymalloc_core::SubprocId,
     buf_size: usize,
@@ -2784,7 +2784,7 @@ pub unsafe extern "C" fn mi_subproc_stats_get_json(
     stats_as_json(&mut stats, buf_size, buf)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_stats_print_out(
     _heap: *mut elymalloc_core::Heap,
     out: *mut c_void,
@@ -2793,7 +2793,7 @@ pub unsafe extern "C" fn mi_heap_stats_print_out(
     mi_stats_print_out(out, arg);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_stats_print_out(
     _subproc: elymalloc_core::SubprocId,
     out: *mut c_void,
@@ -2802,7 +2802,7 @@ pub unsafe extern "C" fn mi_subproc_stats_print_out(
     mi_stats_print_out(out, arg);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_heap_stats_print_out(
     _subproc: elymalloc_core::SubprocId,
     out: *mut c_void,
@@ -2811,7 +2811,7 @@ pub unsafe extern "C" fn mi_subproc_heap_stats_print_out(
     mi_stats_print_out(out, arg);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_profile(
     heap: *mut elymalloc_core::Heap,
     profiler: *mut elymalloc_core::Profiler,
@@ -2819,12 +2819,12 @@ pub unsafe extern "C" fn mi_heap_profile(
     elymalloc_core::heap_profile(heap, profiler)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_heap_profile_disable(heap: *mut elymalloc_core::Heap) {
     elymalloc_core::heap_profile_disable(heap);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_subproc_profile(
     subproc: elymalloc_core::SubprocId,
     profiler: *mut elymalloc_core::Profiler,
@@ -2832,27 +2832,27 @@ pub unsafe extern "C" fn mi_subproc_profile(
     elymalloc_core::subproc_profile(subproc, profiler)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_profile(profiler: *mut elymalloc_core::Profiler) -> bool {
     elymalloc_core::attach_profile(profiler)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_profiler_start(profiler: *mut elymalloc_core::Profiler) -> bool {
     elymalloc_core::profiler_start(profiler)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_profiler_stop(profiler: *mut elymalloc_core::Profiler) -> bool {
     elymalloc_core::profiler_stop(profiler)
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_profiler_snapshot(profiler: *mut elymalloc_core::Profiler) {
     elymalloc_core::profiler_snapshot(profiler);
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_pprof_profiler_new(
     _initial_threshold: usize,
     _base_file_name: *const libc::c_char,
@@ -2863,7 +2863,7 @@ pub unsafe extern "C" fn mi_pprof_profiler_new(
     core::ptr::null_mut()
 }
 
-#[no_mangle]
+#[cfg_attr(not(feature = "preload-only"), no_mangle)]
 pub unsafe extern "C" fn mi_pprof_profiler_delete(_profiler: *mut elymalloc_core::Profiler) {}
 
 // ---------------------------------------------------------------------------

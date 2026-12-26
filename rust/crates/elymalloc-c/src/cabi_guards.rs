@@ -69,6 +69,47 @@ pub const fn checked_realloc_copy_len(old_usable: usize, new_size: usize) -> Opt
     })
 }
 
+/// Returns `true` when `sym` is safe to export from a global `LD_PRELOAD` /
+/// `ld-nix.so.preload` allocator DSO (`preload-only` feature, `DAB-766`).
+///
+/// Rejects `mi_*` symbols so preloading never hijacks `mi_malloc_small` /
+/// `mi_malloc` calls from `DT_SYMBOLIC` shared objects that statically embed
+/// their own copy of C `mimalloc` (which otherwise cross-frees into the
+/// embedded copy and traps with `SIGFPE` / `FPE_INTDIV`).
+#[cfg_attr(not(any(test, kani)), allow(dead_code))]
+#[inline]
+#[must_use]
+pub fn is_preload_safe_export(sym: &[u8]) -> bool {
+    if sym.is_empty() {
+        return false;
+    }
+    if sym.len() >= 3 && sym[0] == b'm' && sym[1] == b'i' && sym[2] == b'_' {
+        return false;
+    }
+    if sym.len() >= 2 && sym[0] == b'_' && sym[1] == b'Z' {
+        return true;
+    }
+    matches!(
+        sym,
+        b"malloc"
+            | b"calloc"
+            | b"realloc"
+            | b"free"
+            | b"free_sized"
+            | b"free_aligned_sized"
+            | b"malloc_size"
+            | b"malloc_usable_size"
+            | b"malloc_good_size"
+            | b"posix_memalign"
+            | b"aligned_alloc"
+            | b"memalign"
+            | b"valloc"
+            | b"pvalloc"
+            | b"cfree"
+            | b"_aligned_malloc"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,6 +142,24 @@ mod tests {
         assert_eq!(checked_realloc_copy_len(16, usize::MAX), None);
         assert_eq!(checked_realloc_copy_len(32, 16), Some(16));
         assert_eq!(checked_realloc_copy_len(16, 32), Some(16));
+    }
+
+    #[test]
+    fn preload_export_filter_blocks_mi_prefix() {
+        assert!(is_preload_safe_export(b"malloc"));
+        assert!(is_preload_safe_export(b"free"));
+        assert!(is_preload_safe_export(b"calloc"));
+        assert!(is_preload_safe_export(b"realloc"));
+        assert!(is_preload_safe_export(b"posix_memalign"));
+        assert!(is_preload_safe_export(b"_Znwm"));
+        assert!(is_preload_safe_export(b"_ZdlPv"));
+        assert!(!is_preload_safe_export(b""));
+        assert!(!is_preload_safe_export(b"mi_malloc"));
+        assert!(!is_preload_safe_export(b"mi_malloc_small"));
+        assert!(!is_preload_safe_export(b"mi_free"));
+        assert!(!is_preload_safe_export(b"mi_free_small"));
+        assert!(!is_preload_safe_export(b"mi_heap_malloc_small"));
+        assert!(!is_preload_safe_export(b"unknown_symbol"));
     }
 }
 
@@ -170,5 +229,14 @@ mod kani_proofs {
                 assert!(old_usable == usize::MAX || new_size == usize::MAX);
             }
         }
+    }
+
+    #[kani::proof]
+    fn kani_preload_export_never_allows_mi_prefix() {
+        let tail: [u8; 4] = kani::any();
+        let sym = [b'm', b'i', b'_', tail[0], tail[1], tail[2], tail[3]];
+        assert!(!is_preload_safe_export(&sym));
+        assert!(!is_preload_safe_export(b""));
+        assert!(!is_preload_safe_export(b"mi_"));
     }
 }

@@ -158,8 +158,7 @@
               testScript = ''
                 machine.wait_for_unit("multi-user.target")
                 machine.succeed("grep -q malloc-provider-elymalloc /etc/ld-nix.so.preload")
-                machine.succeed("grep -q libmimalloc.so /etc/ld-nix.so.preload")
-                machine.succeed("grep -q libmimalloc-secure.so.3 /etc/ld-nix.so.preload")
+                machine.succeed("grep -q libmimalloc-preload.so /etc/ld-nix.so.preload")
                 machine.succeed("hello")
                 machine.succeed("git --version")
                 machine.succeed("python3 -c 'print(sum(range(10000)))'")
