@@ -91,6 +91,8 @@ fn layout_sweep() -> Result<(), i32> {
             let Ok(layout) = Layout::from_size_align(size, align) else {
                 continue;
             };
+            // SAFETY: `layout` passed `Layout::from_size_align`; pointer is checked non-null and
+            // aligned, `write_bytes` writes exactly `size` bytes, and `dealloc` matches `layout`.
             unsafe {
                 let p = ALLOC.alloc(layout);
                 if p.is_null() {
@@ -116,6 +118,8 @@ fn layout_sweep() -> Result<(), i32> {
 
 fn realloc_high_align() -> Result<(), i32> {
     let layout = Layout::from_size_align(48, 64).map_err(|_| 30)?;
+    // SAFETY: allocates 48B at align 64, grows to 4096B, shrinks to 16B, and always deallocates
+    // the latest live pointer with its matching current `Layout`.
     unsafe {
         let p = ALLOC.alloc(layout);
         if p.is_null() || (p as usize) % 64 != 0 {
@@ -143,6 +147,8 @@ fn realloc_high_align() -> Result<(), i32> {
 
 fn alloc_zeroed_pages() -> Result<(), i32> {
     let layout = Layout::from_size_align(8192, 4096).map_err(|_| 40)?;
+    // SAFETY: allocates 8192 zeroed bytes at align 4096, reads/writes strictly within `0..8192`,
+    // and frees `p` with the exact same `layout`.
     unsafe {
         let p = ALLOC.alloc_zeroed(layout);
         if p.is_null() || (p as usize) % 4096 != 0 {
@@ -169,6 +175,8 @@ fn threaded_mix() -> Result<(), i32> {
             for i in 0..1500u32 {
                 let n = ((i + t) % 512) as usize + 1;
                 let layout = Layout::from_size_align(n, 8).unwrap();
+                // SAFETY: `layout` has non-zero size `n` and align 8; `p` is checked non-null and
+                // aligned before writing one byte and recording `(p, layout)` for cleanup.
                 unsafe {
                     let p = ALLOC.alloc(layout);
                     if p.is_null() || (p as usize) % 8 != 0 {
@@ -183,6 +191,8 @@ fn threaded_mix() -> Result<(), i32> {
                 return 51;
             }
             for (p, layout, b) in local {
+                // SAFETY: `(p, layout)` came directly from `ALLOC.alloc(layout)` above on this
+                // thread and is still live; reads byte 0 then frees it once with matching `layout`.
                 unsafe {
                     if *p != b {
                         ALLOC.dealloc(p, layout);
