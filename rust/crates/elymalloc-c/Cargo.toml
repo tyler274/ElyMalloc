@@ -13,6 +13,9 @@ debug-fill = ["elymalloc-core/debug-fill"]
 # SONAME `libmimalloc-secure.so.3` (C `-DMI_SECURE=ON` / `FULL`). Mitigations
 # are always on; this only matches the secure shared-library name.
 secure = []
+# Hide `mi_*` symbols from the dynamic symbol table on Linux so LD_PRELOAD /
+# ld-nix.so.preload only interposes standard C/C++ allocator symbols (DAB-766).
+preload-only = []
 
 [dependencies]
 elymalloc-core = { package = "elymalloc", version = "3.8.3", path = "../elymalloc-core" }

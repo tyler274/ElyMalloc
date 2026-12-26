@@ -132,6 +132,7 @@ rustPlatform.buildRustPackage {
     ''}
     cargo build --offline --release ${targetFlag} -p elymalloc-c
     cargo build --offline --release ${targetFlag} -p elymalloc-c --features secure --target-dir target/mimalloc-secure
+    cargo build --offline --release ${targetFlag} -p elymalloc-c --features preload-only --target-dir target/mimalloc-preload
     cargo build --offline --release ${targetFlag} -p elymalloc-bench
     runHook postBuild
   '';
@@ -267,6 +268,16 @@ rustPlatform.buildRustPackage {
     elif [ -f "target/mimalloc-secure/${target}/release/libmimalloc.a" ]; then
       cp "target/mimalloc-secure/${target}/release/libmimalloc.a" $out/lib/libmimalloc-secure.a
     fi
+
+    preload_so="target/mimalloc-preload/${target}/release/libmimalloc.so"
+    if [ ! -f "$preload_so" ]; then
+      preload_so="target/mimalloc-preload/release/libmimalloc.so"
+    fi
+    if [ ! -f "$preload_so" ]; then
+      echo "libmimalloc-preload.so was not produced" >&2
+      exit 1
+    fi
+    cp "$preload_so" $out/lib/libmimalloc-preload.so
 
     cp ${../include}/mimalloc.h $out/include/
     cp ${../include}/mimalloc-stats.h $out/include/

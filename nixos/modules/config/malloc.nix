@@ -79,15 +79,16 @@ let
 
     elymalloc = {
       libPaths = [
-        "${pkgs.elymalloc}/lib/libmimalloc.so"
-        "${pkgs.elymalloc}/lib/libmimalloc-secure.so.3"
+        "${pkgs.elymalloc}/lib/libmimalloc-preload.so"
       ];
       description = ''
         ElyMalloc, a pure-Rust rewrite of mimalloc with the C mimalloc v3
         ABI (`libmimalloc.so.3`, `mi_*`). Mitigations matching C
-        `-DMI_SECURE=FULL` are always enabled. Both SONAMEs are preloaded so
-        binaries that `DT_NEEDED` `libmimalloc-secure.so.3` (for example
-        nixpkgs mold) bind ElyMalloc instead of C mimalloc.
+        `-DMI_SECURE=FULL` are always enabled. Preloads
+        `libmimalloc-preload.so`, exporting only standard C/C++ allocator
+        symbols so `mi_*` calls inside `DT_SYMBOLIC` binaries that embed
+        their own copy of C mimalloc (for example Lean 4.28/4.30 lake) are
+        never cross-freed (DAB-766).
       '';
     };
   };

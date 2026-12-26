@@ -5,9 +5,12 @@ fn main() {
     let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let secure = std::env::var("CARGO_FEATURE_SECURE").is_ok();
+    let preload_only = std::env::var("CARGO_FEATURE_PRELOAD_ONLY").is_ok();
     match os.as_str() {
         "linux" => {
-            let soname = if secure {
+            let soname = if preload_only {
+                "libmimalloc-preload.so"
+            } else if secure {
                 "libmimalloc-secure.so.3"
             } else {
                 "libmimalloc.so.3"
