@@ -1,0 +1,149 @@
+{
+  "schema": "elysian-unsafe-ratchet/v1",
+  "repos": {
+    "ElyMalloc": {
+      "measured_commit": "169b24eb96801b3d3edbf58f7ed75c16fc8b38c4",
+      "totals": {
+        "require_forbid": false,
+        "max_unsafe_blocks": 357,
+        "max_unsafe_fns": 1063,
+        "max_unsafe_impls": 35,
+        "max_unsafe_traits": 3,
+        "max_unsafe_externs": 7,
+        "max_unsafe_lines": 16276,
+        "max_missing_safety": 1302
+      },
+      "categories": {
+        "ffi_abi": 581,
+        "inline_asm": 15,
+        "mmio_register": 16,
+        "other": 454,
+        "ptr_slice_cast": 258,
+        "raw_allocator": 513,
+        "send_sync": 12
+      },
+      "crates": {
+        ".": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 0,
+          "max_unsafe_fns": 0,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 0,
+          "max_missing_safety": 0
+        },
+        "rust/crates/elymalloc-alloc-stress": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 5,
+          "max_unsafe_fns": 0,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 69,
+          "max_missing_safety": 0
+        },
+        "rust/crates/elymalloc-atg-bounds": {
+          "require_forbid": true,
+          "max_unsafe_blocks": 0,
+          "max_unsafe_fns": 0,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 0,
+          "max_missing_safety": 0
+        },
+        "rust/crates/elymalloc-bench": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 31,
+          "max_unsafe_fns": 1,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 288,
+          "max_missing_safety": 26
+        },
+        "rust/crates/elymalloc-c": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 4,
+          "max_unsafe_fns": 330,
+          "max_unsafe_impls": 3,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 4,
+          "max_unsafe_lines": 2539,
+          "max_missing_safety": 341
+        },
+        "rust/crates/elymalloc-core": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 276,
+          "max_unsafe_fns": 547,
+          "max_unsafe_impls": 32,
+          "max_unsafe_traits": 3,
+          "max_unsafe_externs": 2,
+          "max_unsafe_lines": 9782,
+          "max_missing_safety": 710
+        },
+        "rust/crates/elymalloc-harness": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 3,
+          "max_unsafe_fns": 1,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 1,
+          "max_unsafe_lines": 53,
+          "max_missing_safety": 5
+        },
+        "rust/crates/elymalloc-leptos-smoke": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 0,
+          "max_unsafe_fns": 0,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 0,
+          "max_missing_safety": 0
+        },
+        "rust/crates/elymalloc-uefi-smoke": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 2,
+          "max_unsafe_fns": 2,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 122,
+          "max_missing_safety": 3
+        },
+        "rust/crates/elymalloc-wasm-smoke": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 7,
+          "max_unsafe_fns": 0,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 91,
+          "max_missing_safety": 7
+        },
+        "rust/crates/vma-c": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 0,
+          "max_unsafe_fns": 76,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 678,
+          "max_missing_safety": 76
+        },
+        "rust/crates/vma-core": {
+          "require_forbid": false,
+          "max_unsafe_blocks": 29,
+          "max_unsafe_fns": 106,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 2654,
+          "max_missing_safety": 134
+        }
+      }
+    }
+  }
+}
