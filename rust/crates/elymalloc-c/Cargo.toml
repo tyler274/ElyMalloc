@@ -18,7 +18,7 @@ secure = []
 preload-only = []
 
 [dependencies]
-elymalloc-core = { package = "elymalloc", version = "3.8.3", path = "../elymalloc-core" }
+elymalloc-core = { package = "elymalloc", version = "3.8.4", path = "../elymalloc-core" }
 libc.workspace = true
 
 [lib]
