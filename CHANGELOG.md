@@ -3,6 +3,27 @@
 All notable changes to the ElyMalloc Rust crates are documented in this file.
 Versions follow [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Added pure-safe `xtask` and colocated Verus proofs under `crates/**/proofs/`
+  (`#47`, `DAB-3493`).
+- Added zero-import, zero-`sorry` `ElyMallocSecure.lean` proof in
+  `rust/crates/elymalloc-core/proofs/lean/` (`#48`, `DAB-3498`).
+
+### Changed
+
+- Read `elymalloc` version dynamically from `Cargo.toml` in Nix packaging and
+  formatted with `nixfmt` (`#46`).
+
+### Fixed
+
+- Fixed stale `Version: 3.7.2` in `mimalloc.pc` inside `rust/package.nix` and
+  updated `.github/workflows/{semver-check,release-publish}.yml` to
+  `_elysian_realm/crates/formal/elysian-release-guard/Cargo.toml` (`#48`,
+  `DAB-3498`).
+
 ## [3.8.5] - 2026-12-29
 
 ### Fixed
