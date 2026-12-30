@@ -1,0 +1,26 @@
+# Co-located proof manifest for vma-core and C ABI guards (DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/w74a_vma_cabi_invariants.rs"
+targets = [
+  "../src/free_list.rs",
+  "../src/virtual_block.rs",
+  "../../elymalloc-c/src/cabi_guards.rs",
+  "../../elymalloc-atg-bounds/src/lib.rs",
+]
+symbols = [
+  "FreeListCore",
+  "checked_align_up",
+  "checked_guard_range",
+  "VirtualBlock",
+  "checked_calloc_size",
+  "is_valid_cabi_alignment",
+  "is_valid_posix_memalign",
+  "is_plausible_ptr_addr",
+  "is_valid_ptr_alignment",
+  "is_valid_aligned_at",
+  "checked_realloc_copy_len",
+]
+constants = { MIN_GRANULE_BYTES = 8, MAX_BINNED_REQUEST = 524288 }
+binding = "model-bound"

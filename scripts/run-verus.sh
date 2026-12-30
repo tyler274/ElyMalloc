@@ -62,10 +62,14 @@ fi
 shopt -s nullglob
 files=("${@}")
 if [[ ${#files[@]} -eq 0 ]]; then
-    files=("${REPO_ROOT}/formal/verus"/*.rs)
+    files=(
+        "${REPO_ROOT}/formal/verus"/*.rs
+        "${REPO_ROOT}/rust/crates"/*/proofs/verus/*.rs
+        "${REPO_ROOT}/crates"/*/proofs/verus/*.rs
+    )
 fi
 if [[ ${#files[@]} -eq 0 ]]; then
-    echo "error: no Verus files found under formal/verus/" >&2
+    echo "error: no Verus files found under formal/verus/ or crates/*/proofs/verus/" >&2
     exit 1
 fi
 

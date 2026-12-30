@@ -22,17 +22,24 @@ def strip_comments(text: str) -> str:
 
 verus_proof_fns = 0
 verus_escapes = 0
+verus_files = set()
 verus_dir = root / "formal" / "verus"
 if verus_dir.is_dir():
-    for path in sorted(verus_dir.glob("*.rs")):
-        clean = strip_comments(path.read_text(encoding="utf-8"))
-        verus_proof_fns += len(re.findall(r"\bproof\s+fn\b", clean))
-        verus_escapes += len(
-            re.findall(
-                r"\b(?:assume|admit)\s*\(|#\[\s*verifier::(?:external_body|external)\s*\]|\bunsafe\b",
-                clean,
-            )
+    verus_files.update(verus_dir.glob("*.rs"))
+for crates_dir in (root / "rust" / "crates", root / "crates"):
+    if crates_dir.is_dir():
+        for path in crates_dir.rglob("proofs/verus/*.rs"):
+            if "target" not in path.parts:
+                verus_files.add(path)
+for path in sorted(verus_files):
+    clean = strip_comments(path.read_text(encoding="utf-8"))
+    verus_proof_fns += len(re.findall(r"\bproof\s+fn\b", clean))
+    verus_escapes += len(
+        re.findall(
+            r"\b(?:assume|admit)\s*\(|#\[\s*verifier::(?:external_body|external)\s*\]|\bunsafe\b",
+            clean,
         )
+    )
 
 kani_harnesses = 0
 kani_assumes = 0
@@ -40,7 +47,9 @@ loom_tests = 0
 rust_dir = root / "rust"
 if rust_dir.is_dir():
     for path in sorted(rust_dir.rglob("*.rs")):
-        if "target" in path.parts:
+        if "target" in path.parts or path in verus_files:
+            continue
+        if path.is_relative_to(rust_dir / "crates" / "xtask"):
             continue
         clean = strip_comments(path.read_text(encoding="utf-8"))
         kani_harnesses += len(re.findall(r"#\[\s*kani::proof", clean))

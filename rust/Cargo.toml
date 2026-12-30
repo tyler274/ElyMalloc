@@ -11,6 +11,7 @@ members = [
     "crates/elymalloc-bench",
     "crates/vma-core",
     "crates/vma-c",
+    "crates/xtask",
 ]
 default-members = ["crates/elymalloc-core", "crates/elymalloc-c"]
 exclude = ["crates/elymalloc-uefi-smoke"]
