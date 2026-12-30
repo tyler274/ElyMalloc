@@ -22,6 +22,7 @@
 
 let
   isMusl = cargoTarget != null || stdenv.hostPlatform.isMusl;
+  version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
   target = if cargoTarget != null then cargoTarget else stdenv.hostPlatform.rust.rustcTarget;
   targetFlag = lib.optionalString (cargoTarget != null) "--target ${cargoTarget}";
   cargoEnvTarget = lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] target);
@@ -35,7 +36,7 @@ in
 # Installed libs keep the C mimalloc ABI (`libmimalloc.so.3`, `mi_*`).
 rustPlatform.buildRustPackage {
   pname = "elymalloc";
-  version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.version;
+  inherit version;
 
   # Cargo workspace only. `src = ./.` would include gitignored `target/` when
   # a consumer uses `path:` (that input type copies the working tree, ~4GiB).
@@ -306,7 +307,7 @@ rustPlatform.buildRustPackage {
 
     Name: mimalloc
     Description: ElyMalloc (pure-Rust drop-in for mimalloc)
-    Version: 3.7.2
+    Version: ${version}
     Libs: -L''${libdir} -lmimalloc-secure
     Cflags: -I''${includedir}
     EOF

@@ -44,7 +44,7 @@ jobs:
       - name: Verify publish order via elysian-release-guard
         run: |
           set -euo pipefail
-          GUARD="_elysian_realm/crates/elysian-release-guard/Cargo.toml"
+          GUARD="_elysian_realm/crates/formal/elysian-release-guard/Cargo.toml"
           if [[ -f "${GUARD}" ]]; then
             cargo run --manifest-path "${GUARD}" -- topo-order elymalloc: elymalloc-atg-bounds: vma-core: elymalloc-c:elymalloc vma-c:vma-core
           else

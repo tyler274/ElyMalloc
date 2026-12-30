@@ -6,3 +6,10 @@ proof = "verus/elymalloc_slab_quarantine_invariants.rs"
 targets = ["../src/secure.rs", "../src/lib.rs"]
 symbols = ["CANARY_FREED", "align_up", "encode_canary"]
 binding = "model-bound"
+
+[[entry]]
+proof = "lean/ElyMallocSecure.lean"
+targets = ["../src/secure.rs", "../src/lib.rs"]
+symbols = ["CANARY_FREED", "encode_canary", "padding_delta", "usable_size_from_delta", "PADDING_SIZE"]
+constants = { PADDING_SIZE = 8, CANARY_FREED = 0x00DEAD00 }
+binding = "model-bound"
