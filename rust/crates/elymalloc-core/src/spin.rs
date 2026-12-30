@@ -110,10 +110,32 @@ pub type SpinLock = SpinLockCore<AtomicBool>;
 #[cfg(all(test, loom))]
 pub(crate) type LoomSpinLock = SpinLockCore<loom::sync::atomic::AtomicBool>;
 
+/// Nestable RAII guard that saves and disables local IRQs on kernel targets
+/// and restores the previous interrupt state on drop. Zero-cost no-op on
+/// non-kernel targets.
+pub(crate) struct IrqGuard(usize);
+
+impl IrqGuard {
+    /// Save local interrupt flags and disable IRQs on the calling CPU.
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self(crate::os::irq_save())
+    }
+}
+
+impl Drop for IrqGuard {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: `self.0` was captured by `crate::os::irq_save()` in
+        // `IrqGuard::new` and is restored exactly once when this guard drops.
+        unsafe { crate::os::irq_restore(self.0) };
+    }
+}
+
 /// Guard; unlocks and restores local IRQ state on drop.
 pub struct SpinGuard<'a, F: AtomicFlag = AtomicBool> {
     lock: &'a SpinLockCore<F>,
-    irq_flags: usize,
+    _irq: IrqGuard,
 }
 
 impl SpinLockCore<AtomicBool> {
@@ -177,12 +199,9 @@ impl<F: AtomicFlag> SpinLockCore<F> {
     /// Must not allocate while held.
     #[inline]
     pub fn lock(&self) -> SpinGuard<'_, F> {
-        let irq_flags = crate::os::irq_save();
+        let _irq = IrqGuard::new();
         self.lock_raw();
-        SpinGuard {
-            lock: self,
-            irq_flags,
-        }
+        SpinGuard { lock: self, _irq }
     }
 
     /// Non-blocking IRQ-safe lock acquisition for deterministic hard-RT paths.
@@ -191,23 +210,11 @@ impl<F: AtomicFlag> SpinLockCore<F> {
     /// IRQ state immediately and returns `None` if already held.
     #[inline]
     pub fn try_lock(&self) -> Option<SpinGuard<'_, F>> {
-        let irq_flags = crate::os::irq_save();
-        let acquired = self
-            .locked
+        let _irq = IrqGuard::new();
+        self.locked
             .compare_exchange_flag(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok();
-        if acquired {
-            Some(SpinGuard {
-                lock: self,
-                irq_flags,
-            })
-        } else {
-            // SAFETY: `irq_flags` was returned by the matching `crate::os::irq_save()` above.
-            unsafe {
-                crate::os::irq_restore(irq_flags);
-            }
-            None
-        }
+            .is_ok()
+            .then(|| SpinGuard { lock: self, _irq })
     }
 
     /// Reset after fork in the child, where the lock may have been held.
@@ -222,11 +229,6 @@ impl<F: AtomicFlag> SpinLockCore<F> {
 impl<F: AtomicFlag> Drop for SpinGuard<'_, F> {
     fn drop(&mut self) {
         self.lock.locked.store_flag(false, Ordering::Release);
-        // SAFETY: `self.irq_flags` was captured by `crate::os::irq_save()` when
-        // constructing this guard and is restored exactly once on drop.
-        unsafe {
-            crate::os::irq_restore(self.irq_flags);
-        }
     }
 }
 

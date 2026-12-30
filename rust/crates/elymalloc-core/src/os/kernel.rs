@@ -760,6 +760,14 @@ unsafe impl Platform for KernelPlatform {
     }
 }
 
+#[cfg(all(test, not(target_os = "none")))]
+pub(super) fn irq_hook_active_for_test() -> bool {
+    TRACK_IRQ_DISPATCH.load(Ordering::Acquire)
+}
+
+#[cfg(all(test, not(target_os = "none")))]
+static TRACK_IRQ_DISPATCH: AtomicBool = AtomicBool::new(false);
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -1196,5 +1204,174 @@ mod tests {
         mi_hooks::register_error(ptr::null_mut(), ptr::null_mut());
 
         reset_kernel_state_for_test();
+    }
+
+    #[cfg(not(miri))]
+    #[test]
+    fn kernel_theap_entrypoints_hold_irq_guard_and_restore() {
+        use core::alloc::{GlobalAlloc, Layout};
+
+        static TRACK_VMM_IRQ: AtomicBool = AtomicBool::new(false);
+        static MIN_IRQ_DEPTH_IN_VMM: AtomicUsize = AtomicUsize::new(usize::MAX);
+        static VMM_IRQ_CHECK_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+        struct IrqTrackingVmm;
+        // SAFETY: Delegates directly to `MockKernelVmm` while asserting IRQs
+        // stay masked across allocator-initiated VMM calls and nesting works.
+        unsafe impl KernelVmm for IrqTrackingVmm {
+            const VA_BASE: usize = 0;
+            const VA_BITS: usize = 47;
+            unsafe fn alloc_pages(size: usize, align: usize, prot: i32) -> *mut u8 {
+                if TRACK_VMM_IRQ.load(Ordering::Acquire) {
+                    let depth = SIM_IRQ_DEPTH.with(|d| d.get());
+                    MIN_IRQ_DEPTH_IN_VMM.fetch_min(depth, Ordering::SeqCst);
+                    VMM_IRQ_CHECK_CALLS.fetch_add(1, Ordering::SeqCst);
+                    let _nested = crate::spin::IrqGuard::new();
+                    assert_eq!(SIM_IRQ_DEPTH.with(|d| d.get()), depth + 1);
+                }
+                MockKernelVmm::alloc_pages(size, align, prot)
+            }
+            unsafe fn free_pages(ptr: *mut u8, size: usize, committed: bool) {
+                if TRACK_VMM_IRQ.load(Ordering::Acquire) {
+                    let depth = SIM_IRQ_DEPTH.with(|d| d.get());
+                    MIN_IRQ_DEPTH_IN_VMM.fetch_min(depth, Ordering::SeqCst);
+                    VMM_IRQ_CHECK_CALLS.fetch_add(1, Ordering::SeqCst);
+                }
+                MockKernelVmm::free_pages(ptr, size, committed);
+            }
+            fn cpu_id() -> usize {
+                MockKernelVmm::cpu_id()
+            }
+            fn irq_save() -> usize {
+                MockKernelVmm::irq_save()
+            }
+            unsafe fn irq_restore(flags: usize) {
+                MockKernelVmm::irq_restore(flags);
+            }
+        }
+        static TRACK_HOOKS: KernelHooks = KernelHooks::from_vmm::<IrqTrackingVmm>();
+
+        fn check_irq_balanced(
+            prev_save: usize,
+            prev_restore: usize,
+            label: &str,
+        ) -> (usize, usize) {
+            let saves = IRQ_SAVE_CALLS.load(Ordering::SeqCst);
+            let restores = IRQ_RESTORE_CALLS.load(Ordering::SeqCst);
+            assert!(saves > prev_save, "{label}: expected irq_save to run");
+            assert_eq!(
+                saves - prev_save,
+                restores - prev_restore,
+                "{label}: unbalanced irq_save/irq_restore"
+            );
+            assert_eq!(
+                SIM_IRQ_DEPTH.with(|d| d.get()),
+                0,
+                "{label}: leaked IRQ mask"
+            );
+            (saves, restores)
+        }
+
+        struct TestResetGuard;
+        impl Drop for TestResetGuard {
+            fn drop(&mut self) {
+                TRACK_VMM_IRQ.store(false, Ordering::Release);
+                TRACK_IRQ_DISPATCH.store(false, Ordering::Release);
+                reset_kernel_state_for_test();
+            }
+        }
+
+        reset_kernel_state_for_test();
+        let _reset = TestResetGuard;
+        SIM_CPU_ID.with(|c| c.set(0));
+        SIM_IRQ_DEPTH.with(|d| d.set(0));
+        IRQ_SAVE_CALLS.store(0, Ordering::SeqCst);
+        IRQ_RESTORE_CALLS.store(0, Ordering::SeqCst);
+        MIN_IRQ_DEPTH_IN_VMM.store(usize::MAX, Ordering::SeqCst);
+        VMM_IRQ_CHECK_CALLS.store(0, Ordering::SeqCst);
+        TRACK_VMM_IRQ.store(true, Ordering::Release);
+        TRACK_IRQ_DISPATCH.store(true, Ordering::Release);
+        assert!(install_hooks(&TRACK_HOOKS));
+
+        let a = crate::global::ElyMalloc;
+        let (mut s, mut r) = (0, 0);
+        // SAFETY: Valid layouts and live pointers freed exactly once.
+        unsafe {
+            let l1 = Layout::from_size_align(64, 16).unwrap();
+            let p1 = a.alloc(l1);
+            assert!(!p1.is_null());
+            (s, r) = check_irq_balanced(s, r, "GlobalAlloc::alloc");
+
+            let p2 = a.alloc_zeroed(l1);
+            assert!(!p2.is_null());
+            (s, r) = check_irq_balanced(s, r, "GlobalAlloc::alloc_zeroed");
+
+            let p1 = a.realloc(p1, l1, 128);
+            assert!(!p1.is_null());
+            (s, r) = check_irq_balanced(s, r, "GlobalAlloc::realloc(<=16)");
+
+            let l_big = Layout::from_size_align(96, 64).unwrap();
+            let p3 = a.alloc(l_big);
+            assert!(!p3.is_null());
+            let p3 = a.realloc(p3, l_big, 512);
+            assert!(!p3.is_null());
+            (s, r) = check_irq_balanced(s, r, "GlobalAlloc::realloc(>16)");
+
+            a.dealloc(p3, Layout::from_size_align(512, 64).unwrap());
+            a.dealloc(p2, l1);
+            a.dealloc(p1, Layout::from_size_align(128, 16).unwrap());
+            (s, r) = check_irq_balanced(s, r, "GlobalAlloc::dealloc");
+
+            let q1 = mi::malloc(48);
+            assert!(!q1.is_null());
+            (s, r) = check_irq_balanced(s, r, "alloc::malloc");
+            let q2 = mi::malloc_aligned(80, 64);
+            assert!(!q2.is_null());
+            (s, r) = check_irq_balanced(s, r, "alloc::malloc_aligned");
+            let q3 = mi::calloc(4, 16);
+            assert!(!q3.is_null());
+            (s, r) = check_irq_balanced(s, r, "alloc::calloc");
+            let q1 = mi::realloc(q1, 160);
+            assert!(!q1.is_null());
+            (s, r) = check_irq_balanced(s, r, "alloc::realloc");
+            mi::free(q1);
+            (s, r) = check_irq_balanced(s, r, "alloc::free");
+            mi::free_size(q2, 80);
+            (s, r) = check_irq_balanced(s, r, "alloc::free_size");
+            mi::free_size_aligned(q3, 64, 16);
+            (s, r) = check_irq_balanced(s, r, "alloc::free_size_aligned");
+            mi::collect(true);
+            (s, r) = check_irq_balanced(s, r, "alloc::collect");
+
+            let th = crate::tls::default_theap();
+            assert!(!th.is_null());
+            let t1 = crate::heap::theap_malloc(th, 32);
+            assert!(!t1.is_null());
+            (s, r) = check_irq_balanced(s, r, "heap::theap_malloc");
+            let t2 = crate::heap::theap_malloc_aligned(th, 48, 64);
+            assert!(!t2.is_null());
+            (s, r) = check_irq_balanced(s, r, "heap::theap_malloc_aligned");
+            mi::free(t1);
+            mi::free(t2);
+            crate::heap::theap_collect(th, true);
+            (s, r) = check_irq_balanced(s, r, "heap::theap_collect");
+
+            // Also verify nested IrqGuard across KernelMemory VMM hooks directly.
+            let _outer = crate::spin::IrqGuard::new();
+            let slice =
+                KernelMemory::alloc_aligned(SLICE_SIZE, SLICE_SIZE, PROT_READ | PROT_WRITE, 0);
+            assert!(!slice.is_null());
+            KernelMemory::free_pages(slice, SLICE_SIZE, true);
+            drop(_outer);
+            let _ = check_irq_balanced(s, r, "KernelMemory under IrqGuard");
+        }
+        assert!(
+            VMM_IRQ_CHECK_CALLS.load(Ordering::SeqCst) >= 2,
+            "expected VMM alloc+free calls"
+        );
+        assert!(
+            MIN_IRQ_DEPTH_IN_VMM.load(Ordering::SeqCst) >= 1,
+            "VMM hook invoked with IRQs enabled"
+        );
     }
 }

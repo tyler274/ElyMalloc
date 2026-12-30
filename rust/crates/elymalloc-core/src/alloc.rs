@@ -65,17 +65,96 @@ unsafe fn heap() -> *mut heap::ThreadHeap {
 
 /// When TLS heap create is in flight or failed, still serve small allocs.
 unsafe fn malloc_aligned_fallback(size: usize, align: usize) -> *mut u8 {
-    let align = if align == 0 { 16 } else { align };
-    if !align.is_power_of_two() {
-        os::einval();
+    let Some(align) = validate_align(align, true) else {
         return ptr::null_mut();
-    }
+    };
     let total = size.saturating_add(align);
     let raw = bootstrap_alloc(total);
     if raw.is_null() {
         return ptr::null_mut();
     }
     crate::align_up(raw as usize, align) as *mut u8
+}
+
+fn checked_calloc_size(count: usize, size: usize) -> Option<usize> {
+    let total = count.checked_mul(size);
+    if total.is_none() {
+        os::enomem();
+    }
+    total
+}
+
+fn checked_reallocarr_size(count: usize, size: usize) -> Option<usize> {
+    let total = count.checked_mul(size);
+    if total.is_none() {
+        os::set_errno(os::EOVERFLOW);
+    }
+    total
+}
+
+fn checked_pvalloc_size(size: usize) -> Option<(usize, usize)> {
+    let ps = os::page_size();
+    let rounded = crate::layout::pvalloc_size(size, ps);
+    if rounded.is_none() {
+        os::enomem();
+    }
+    rounded.map(|r| (r, ps))
+}
+
+fn checked_reallocarray_size(count: usize, size: usize) -> Option<usize> {
+    let total = crate::layout::reallocarray_size(count, size);
+    if total.is_none() {
+        os::enomem();
+    }
+    total
+}
+
+fn checked_posix_memalign_align(align: usize) -> bool {
+    if !crate::layout::posix_memalign_align_ok(align) {
+        os::einval();
+        false
+    } else {
+        true
+    }
+}
+
+fn is_aligned_at(addr: usize, align: usize, offset: usize) -> bool {
+    if offset.is_multiple_of(align) {
+        addr.is_multiple_of(align)
+    } else {
+        addr.wrapping_add(offset).is_multiple_of(align)
+    }
+}
+
+fn current_heap_ptr() -> *mut heap::Heap {
+    let done = tls::is_thread_done();
+    // SAFETY: `heap_main()` and `default_theap()` return valid heap pointers or null.
+    unsafe {
+        if done {
+            heap::heap_main()
+        } else {
+            heap::theap_get_heap(tls::default_theap())
+        }
+    }
+}
+
+fn validate_align(align: usize, allow_zero: bool) -> Option<usize> {
+    let a = if allow_zero && align == 0 { 16 } else { align };
+    if a == 0 || !a.is_power_of_two() {
+        os::einval();
+        None
+    } else {
+        Some(a)
+    }
+}
+
+fn check_max_alloc(size: usize) -> bool {
+    if !crate::layout::max_alloc_ok(size) {
+        os::enomem();
+        false
+    } else {
+        true
+    }
 }
 
 /// `malloc`: aligned to [`crate::MAX_ALIGN_SIZE`]. Null on OOM (`ENOMEM`).
@@ -85,6 +164,7 @@ unsafe fn malloc_aligned_fallback(size: usize, align: usize) -> *mut u8 {
 /// after the user size is not part of the usable range.
 #[inline]
 pub unsafe fn malloc(size: usize) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     if tls::in_recursive_setup() {
         return bootstrap_alloc(size);
     }
@@ -94,8 +174,7 @@ pub unsafe fn malloc(size: usize) -> *mut u8 {
         }
     }
     crate::init();
-    if !crate::layout::max_alloc_ok(size) {
-        os::enomem();
+    if !check_max_alloc(size) {
         return ptr::null_mut();
     }
     if tls::is_thread_done() {
@@ -142,8 +221,8 @@ pub unsafe fn wzalloc_small(wsize: usize) -> *mut u8 {
 /// representation of every Rust type.
 #[inline]
 pub unsafe fn calloc(count: usize, size: usize) -> *mut u8 {
-    let Some(total) = count.checked_mul(size) else {
-        os::enomem();
+    let _irq = crate::spin::IrqGuard::new();
+    let Some(total) = checked_calloc_size(count, size) else {
         return ptr::null_mut();
     };
     let p = malloc(total);
@@ -162,6 +241,7 @@ pub unsafe fn calloc(count: usize, size: usize) -> *mut u8 {
 /// only the returned pointer, even if the address did not change. A zero-size
 /// request consumes the original block even when the result is null.
 pub unsafe fn realloc(p: *mut u8, newsize: usize) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     if p.is_null() {
         return malloc(newsize);
     }
@@ -172,11 +252,7 @@ pub unsafe fn realloc(p: *mut u8, newsize: usize) -> *mut u8 {
     crate::init();
     let page = page_map::get(p);
     let usable = usable_size(p as *const u8);
-    let cur_heap = if tls::is_thread_done() {
-        heap::heap_main()
-    } else {
-        heap::theap_get_heap(tls::default_theap())
-    };
+    let cur_heap = current_heap_ptr();
     let same_heap = heap::heap_of(p as *const u8) == cur_heap;
     if same_heap && !page.is_null() && (*page).magic == PAGE_MAGIC {
         if page::realloc_is_in_place(page, usable, newsize) {
@@ -228,6 +304,7 @@ pub unsafe fn free(p: *mut u8) {
     if p.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     crate::init();
     if quarantine::contains(p) {
         os::eagain();
@@ -330,6 +407,7 @@ unsafe fn recycle_block(page: *mut page::Page, p: *mut u8, owner: *mut heap::Thr
 
 /// Recycle every delayed-free block on this thread (collect / thread exit).
 pub(crate) unsafe fn flush_quarantine() {
+    let _irq = crate::spin::IrqGuard::new();
     let mut buf = [quarantine::Slot { ptr: 0, size: 0 }; 32];
     let n = quarantine::drain(&mut buf);
     recycle_slots(&buf[..n]);
@@ -376,17 +454,15 @@ pub fn good_size(size: usize) -> usize {
 /// `mi_malloc_aligned`: `align` must be a power of two. `align == 0` is treated
 /// as 16 (`nothrow` `operator new` / LLVM `BumpPtrAllocator` have used 0).
 pub unsafe fn malloc_aligned(size: usize, align: usize) -> *mut u8 {
-    let align = if align == 0 { 16 } else { align };
+    let _irq = crate::spin::IrqGuard::new();
+    let Some(align) = validate_align(align, true) else {
+        return ptr::null_mut();
+    };
     if tls::in_recursive_setup() {
         return malloc_aligned_fallback(size, align);
     }
     crate::init();
-    if !align.is_power_of_two() {
-        os::einval();
-        return ptr::null_mut();
-    }
-    if !crate::layout::max_alloc_ok(size) {
-        os::enomem();
+    if !check_max_alloc(size) {
         return ptr::null_mut();
     }
     if tls::is_thread_done() {
@@ -404,8 +480,7 @@ pub unsafe fn posix_memalign(out: *mut *mut u8, align: usize, size: usize) -> i3
     if out.is_null() {
         return os::EINVAL;
     }
-    if !crate::layout::posix_memalign_align_ok(align) {
-        os::einval();
+    if !checked_posix_memalign_align(align) {
         return os::EINVAL;
     }
     let p = malloc_aligned(size, align);
@@ -426,10 +501,9 @@ pub unsafe fn memalign(align: usize, size: usize) -> *mut u8 {
 /// `size` need not be a multiple of `align` (matches glibc, musl, C mimalloc,
 /// and GNU coreutils `dd bs=24`).
 pub unsafe fn aligned_alloc(align: usize, size: usize) -> *mut u8 {
-    if align == 0 || !align.is_power_of_two() {
-        os::einval();
+    let Some(align) = validate_align(align, false) else {
         return ptr::null_mut();
-    }
+    };
     malloc_aligned(size, align)
 }
 
@@ -439,9 +513,7 @@ pub unsafe fn valloc(size: usize) -> *mut u8 {
 }
 
 pub unsafe fn pvalloc(size: usize) -> *mut u8 {
-    let ps = os::page_size();
-    let Some(rounded) = crate::layout::pvalloc_size(size, ps) else {
-        os::enomem();
+    let Some((rounded, ps)) = checked_pvalloc_size(size) else {
         return ptr::null_mut();
     };
     malloc_aligned(rounded, ps)
@@ -449,8 +521,7 @@ pub unsafe fn pvalloc(size: usize) -> *mut u8 {
 
 /// `reallocarray`: `ENOMEM` if `count * size` overflows.
 pub unsafe fn reallocarray(p: *mut u8, count: usize, size: usize) -> *mut u8 {
-    let Some(total) = crate::layout::reallocarray_size(count, size) else {
-        os::enomem();
+    let Some(total) = checked_reallocarray_size(count, size) else {
         return ptr::null_mut();
     };
     realloc(p, total)
@@ -469,8 +540,7 @@ pub unsafe fn reallocarr(p: *mut *mut u8, count: usize, size: usize) -> i32 {
         *p = ptr::null_mut();
         return 0;
     }
-    let Some(total) = count.checked_mul(size) else {
-        os::set_errno(os::EOVERFLOW);
+    let Some(total) = checked_reallocarr_size(count, size) else {
         return os::EOVERFLOW;
     };
     let q = realloc(*p, total);
@@ -522,6 +592,7 @@ unsafe fn libc_strlen(s: *const c_char) -> usize {
 
 /// `mi_collect` on the default theap.
 pub unsafe fn collect(force: bool) {
+    let _irq = crate::spin::IrqGuard::new();
     crate::init();
     let h = tls::default_theap();
     heap::collect_heap(h, force);
@@ -537,6 +608,7 @@ pub unsafe fn free_size(p: *mut u8, size: usize) {
     if p.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     crate::init();
     let page = page_map::get(p);
     if page.is_null() || (*page).magic != PAGE_MAGIC {
@@ -570,16 +642,17 @@ pub unsafe fn free_size_aligned(p: *mut u8, size: usize, alignment: usize) {
 
 /// `mi_collect_reduce`: this rewrite force-collects every heap.
 pub unsafe fn collect_reduce(_target_thread_owned: usize) {
+    let _irq = crate::spin::IrqGuard::new();
     heap::collect_all(true);
 }
 
 /// `mi_malloc_aligned` with a non-zero `offset` (`(p + offset) % align == 0`).
 pub unsafe fn malloc_aligned_at(size: usize, align: usize, offset: usize) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     crate::init();
-    if align == 0 || !align.is_power_of_two() {
-        os::einval();
+    let Some(align) = validate_align(align, false) else {
         return ptr::null_mut();
-    }
+    };
     if offset.is_multiple_of(align) {
         return malloc_aligned(size, align);
     }
@@ -596,17 +669,14 @@ pub unsafe fn malloc_aligned_at(size: usize, align: usize, offset: usize) -> *mu
 /// Zeroing realloc with explicit `oldsize` (`mi_rezalloc_sized`): copies
 /// `min(oldsize, usable, newsize)` bytes and zeros `[copy..new_usable)`.
 pub unsafe fn rezalloc_sized(p: *mut u8, oldsize: usize, newsize: usize) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     if p.is_null() {
         return calloc(1, newsize);
     }
     let usable = usable_size(p as *const u8);
     let old = oldsize.min(usable);
     let page = page_map::get(p);
-    let cur_heap = if tls::is_thread_done() {
-        heap::heap_main()
-    } else {
-        heap::theap_get_heap(tls::default_theap())
-    };
+    let cur_heap = current_heap_ptr();
     let same_heap = heap::heap_of(p as *const u8) == cur_heap;
     if same_heap && !page.is_null() && (*page).magic == PAGE_MAGIC {
         if page::realloc_is_in_place(page, usable, newsize) {
@@ -666,10 +736,10 @@ pub unsafe fn rezalloc_aligned_at_sized(
     align: usize,
     offset: usize,
 ) -> *mut u8 {
-    if align == 0 || !align.is_power_of_two() {
-        os::einval();
+    let _irq = crate::spin::IrqGuard::new();
+    let Some(align) = validate_align(align, false) else {
         return ptr::null_mut();
-    }
+    };
     if p.is_null() {
         let q = malloc_aligned_at(newsize, align, offset);
         if !q.is_null() {
@@ -682,17 +752,9 @@ pub unsafe fn rezalloc_aligned_at_sized(
     }
     let usable = usable_size(p as *const u8);
     let old = oldsize.min(usable);
-    let aligned_ok = if offset.is_multiple_of(align) {
-        ptrx::addr_mut(p).is_multiple_of(align)
-    } else {
-        ptrx::addr_mut(p).wrapping_add(offset).is_multiple_of(align)
-    };
+    let aligned_ok = is_aligned_at(ptrx::addr_mut(p), align, offset);
     let page = page_map::get(p);
-    let cur_heap = if tls::is_thread_done() {
-        heap::heap_main()
-    } else {
-        heap::theap_get_heap(tls::default_theap())
-    };
+    let cur_heap = current_heap_ptr();
     let same_heap = heap::heap_of(p as *const u8) == cur_heap;
     if same_heap
         && aligned_ok
@@ -752,11 +814,10 @@ pub unsafe fn umalloc(size: usize, block_size: *mut usize) -> *mut u8 {
 /// `mi_realloc_aligned`: aligned realloc honoring shrink heuristic, heap
 /// ownership, and realignment from offset-allocated pointers.
 pub unsafe fn realloc_aligned(p: *mut u8, newsize: usize, align: usize) -> *mut u8 {
-    let align = if align == 0 { 16 } else { align };
-    if !align.is_power_of_two() {
-        os::einval();
+    let _irq = crate::spin::IrqGuard::new();
+    let Some(align) = validate_align(align, true) else {
         return ptr::null_mut();
-    }
+    };
     if p.is_null() {
         return malloc_aligned(newsize, align);
     }
@@ -767,11 +828,7 @@ pub unsafe fn realloc_aligned(p: *mut u8, newsize: usize, align: usize) -> *mut 
     crate::init();
     let page = page_map::get(p);
     let usable = usable_size(p as *const u8);
-    let cur_heap = if tls::is_thread_done() {
-        heap::heap_main()
-    } else {
-        heap::theap_get_heap(tls::default_theap())
-    };
+    let cur_heap = current_heap_ptr();
     let same_heap = heap::heap_of(p as *const u8) == cur_heap;
     let aligned_ok = ptrx::addr_mut(p).is_multiple_of(align);
     if same_heap && aligned_ok && !page.is_null() && (*page).magic == PAGE_MAGIC {

@@ -18,12 +18,14 @@ unsafe impl GlobalAlloc for ElyMalloc {
     /// # Safety
     /// `layout` must be a valid [`Layout`]. The returned block is uninitialized.
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let _irq = crate::spin::IrqGuard::new();
         mi::malloc_aligned(layout.size(), layout.align())
     }
 
     /// # Safety
     /// Same as [`GlobalAlloc::alloc`]; the block is zeroed on success.
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let _irq = crate::spin::IrqGuard::new();
         let p = self.alloc(layout);
         if !p.is_null() && layout.size() != 0 {
             ptr::write_bytes(p, 0, layout.size());
@@ -35,12 +37,14 @@ unsafe impl GlobalAlloc for ElyMalloc {
     /// `ptr` must denote a live allocation from this allocator and `layout`
     /// must match the layout used for that allocation.
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+        let _irq = crate::spin::IrqGuard::new();
         mi::free(ptr);
     }
 
     /// # Safety
     /// `ptr`/`layout` match a live allocation; `new_size` is the new request.
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let _irq = crate::spin::IrqGuard::new();
         if layout.align() <= 16 {
             return mi::realloc(ptr, new_size);
         }

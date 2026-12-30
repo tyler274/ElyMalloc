@@ -145,11 +145,20 @@ pub fn page_map_key(addr: usize) -> usize {
 
 #[inline]
 pub fn irq_save() -> usize {
+    #[cfg(all(test, feature = "kernel", not(target_os = "none")))]
+    if kernel::irq_hook_active_for_test() {
+        return kernel::KernelPlatform::irq_save();
+    }
     HostPlatform::irq_save()
 }
 
 #[inline]
 pub unsafe fn irq_restore(flags: usize) {
+    #[cfg(all(test, feature = "kernel", not(target_os = "none")))]
+    if kernel::irq_hook_active_for_test() {
+        kernel::KernelPlatform::irq_restore(flags);
+        return;
+    }
     HostPlatform::irq_restore(flags);
 }
 
