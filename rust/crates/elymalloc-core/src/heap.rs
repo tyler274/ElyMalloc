@@ -528,6 +528,7 @@ pub unsafe fn malloc_huge_at(
     align: usize,
     offset: usize,
 ) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     let arena = (*h).arena;
     if !arena.is_null() && arena::is_valid(arena) {
         if (*arena).quota.is_no_grow() {
@@ -581,6 +582,7 @@ pub unsafe fn unlink_huge(h: *mut ThreadHeap, page: *mut Page) {
     if h.is_null() || page.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     list_remove(&mut (*h).huge, page);
 }
 
@@ -942,6 +944,7 @@ unsafe fn finish_user_on_page(
 
 /// Allocate `size` bytes from `th` (C `_mi_theap_malloc`).
 pub unsafe fn theap_malloc(th: *mut ThreadHeap, size: usize) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     if th.is_null() {
         os::enomem();
         return ptr::null_mut();
@@ -970,6 +973,7 @@ pub unsafe fn theap_malloc(th: *mut ThreadHeap, size: usize) -> *mut u8 {
 /// Aligned allocate. Size classes whose `block_size` is a multiple of `align`
 /// are used when possible; otherwise a singleton page.
 pub unsafe fn theap_malloc_aligned(th: *mut ThreadHeap, size: usize, align: usize) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     if th.is_null() {
         os::enomem();
         return ptr::null_mut();
@@ -1107,6 +1111,7 @@ pub unsafe fn theap_quiescent_abandon(th: *mut ThreadHeap) {
     if th.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     abandon_pages_only(th);
 }
 
@@ -1115,6 +1120,7 @@ pub unsafe fn theap_delete(th: *mut ThreadHeap) {
     if th.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     if th == crate::tls::default_theap() {
         let _ = crate::tls::set_default_theap(ptr::null_mut());
     }
@@ -1402,6 +1408,7 @@ pub unsafe fn theap_malloc_aligned_at(
     align: usize,
     offset: usize,
 ) -> *mut u8 {
+    let _irq = crate::spin::IrqGuard::new();
     if th.is_null() {
         os::enomem();
         return ptr::null_mut();
@@ -1482,6 +1489,7 @@ pub unsafe fn maybe_retire(h: *mut ThreadHeap, page: *mut Page) {
     if page.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     if (*page).used != 0 {
         return;
     }
@@ -1561,6 +1569,7 @@ pub unsafe fn abandon(h: *mut ThreadHeap) {
     if h.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     abandon_pages_only(h);
     meta_free(h);
 }
@@ -1788,6 +1797,7 @@ pub unsafe fn theap_visit_blocks(
     let Some(visitor) = visitor else {
         return true;
     };
+    let _irq = crate::spin::IrqGuard::new();
     let heap = if th.is_null() || (*th).owner.is_null() {
         heap_main()
     } else {
@@ -1848,6 +1858,7 @@ pub unsafe fn collect_heap(h: *mut ThreadHeap, force: bool) {
     if h.is_null() {
         return;
     }
+    let _irq = crate::spin::IrqGuard::new();
     if force {
         crate::alloc::flush_quarantine();
     }
