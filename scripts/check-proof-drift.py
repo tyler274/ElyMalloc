@@ -283,12 +283,31 @@ def discover_proof_files(repo_root: Path) -> list[str]:
         for p in lean_dir.rglob("*.lean"):
             if p.is_file():
                 found.add(p.relative_to(repo_root).as_posix())
-    crates_dir = repo_root / "crates"
-    if crates_dir.is_dir():
+    for crates_dir in (repo_root / "crates", repo_root / "rust" / "crates"):
+        if not crates_dir.is_dir():
+            continue
         for p in crates_dir.glob("*/verus/*.rs"):
             if p.is_file():
                 found.add(p.relative_to(repo_root).as_posix())
+        for p in crates_dir.rglob("proofs/verus/*.rs"):
+            if p.is_file() and "target" not in p.parts:
+                found.add(p.relative_to(repo_root).as_posix())
+        for p in crates_dir.rglob("proofs/lean/*.lean"):
+            if p.is_file() and "target" not in p.parts:
+                found.add(p.relative_to(repo_root).as_posix())
     return sorted(found)
+
+
+def discover_colocated_manifests(repo_root: Path) -> list[Path]:
+    """Discover crate-local ``proofs/manifest.toml`` files."""
+    found: list[Path] = []
+    for crates_dir in (repo_root / "crates", repo_root / "rust" / "crates"):
+        if not crates_dir.is_dir():
+            continue
+        for p in sorted(crates_dir.rglob("proofs/manifest.toml")):
+            if p.is_file() and "target" not in p.parts:
+                found.append(p)
+    return found
 
 
 def discover_orphan_crates(repo_root: Path) -> list[str]:
@@ -347,10 +366,28 @@ def check_manifest(repo_root: Path, manifest_path: Path) -> tuple[list[str], dic
     if not isinstance(entries, list):
         return (["[[entry]] must be a list of tables"], stats)
 
+    # Dual-mode discovery: attach (base_dir, entry) for legacy manifest entries
+    # (relative to repo_root) and co-located proofs/manifest.toml entries (relative
+    # to the owning proofs/ directory).
+    tagged_entries: list[tuple[Path, object, bool]] = [(repo_root, e, False) for e in entries]
+    if manifest_path == (repo_root / "formal" / "proof-manifest.toml").resolve():
+        for cm in discover_colocated_manifests(repo_root):
+            try:
+                cdata = tomllib.loads(cm.read_text(encoding="utf-8"))
+            except tomllib.TOMLDecodeError as exc:
+                errors.append(f"invalid TOML in {cm}: {exc}")
+                continue
+            centries = cdata.get("entry", [])
+            if not isinstance(centries, list):
+                errors.append(f"{cm}: [[entry]] must be a list of tables")
+                continue
+            for ce in centries:
+                tagged_entries.append((cm.parent, ce, True))
+
     on_disk = discover_proof_files(repo_root)
     on_disk_set = set(on_disk)
     stats["proofs_on_disk"] = len(on_disk)
-    stats["manifest_entries"] = len(entries)
+    stats["manifest_entries"] = len(tagged_entries)
 
     seen_proofs: set[str] = set()
     target_text_cache: dict[Path, str] = {}
@@ -368,20 +405,27 @@ def check_manifest(repo_root: Path, manifest_path: Path) -> tuple[list[str], dic
         return const_cache[p]
 
     unbound_count = 0
-    for idx, entry in enumerate(entries):
+    for idx, (base_dir, entry, is_colocated) in enumerate(tagged_entries):
         if not isinstance(entry, dict):
             errors.append(f"entry[{idx}] must be a table")
             continue
-        proof_rel = entry.get("proof")
-        if not isinstance(proof_rel, str) or not proof_rel:
+        raw_proof = entry.get("proof")
+        if not isinstance(raw_proof, str) or not raw_proof:
             errors.append(f"entry[{idx}].proof must be a non-empty string")
             continue
+        proof_path = (base_dir / raw_proof).resolve()
+        if is_colocated:
+            try:
+                proof_rel = proof_path.relative_to(repo_root).as_posix()
+            except ValueError:
+                proof_rel = raw_proof
+        else:
+            proof_rel = raw_proof
         if proof_rel in seen_proofs:
             errors.append(f"duplicate manifest entry for proof: {proof_rel}")
             continue
         seen_proofs.add(proof_rel)
 
-        proof_path = repo_root / proof_rel
         if not proof_path.is_file():
             errors.append(f"stale manifest entry (proof file missing): {proof_rel}")
             continue
@@ -409,7 +453,7 @@ def check_manifest(repo_root: Path, manifest_path: Path) -> tuple[list[str], dic
 
         target_paths: list[Path] = []
         for t in targets:
-            tp = repo_root / t
+            tp = (base_dir / t).resolve()
             if not tp.is_file():
                 errors.append(f"{proof_rel}: target file missing: {t}")
             else:

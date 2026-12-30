@@ -46,7 +46,10 @@ jobs:
           cargo build --release -p elymalloc-c
           cargo run -p elymalloc-harness -- c-abi
       - name: Check proof-to-code manifest and drift
-        run: python3 -W error -B scripts/test_check_proof_drift.py -v && python3 -W error -B scripts/check-proof-drift.py
+        run: |
+          python3 -W error -B scripts/test_check_proof_drift.py -v
+          python3 -W error -B scripts/check-proof-drift.py
+          cargo run --manifest-path rust/Cargo.toml -p xtask -- check
 
   nostd-uefi-kernel:
     name: no_std / UEFI / Kernel (Tier 0+1)

@@ -142,6 +142,16 @@
           "max_unsafe_externs": 0,
           "max_unsafe_lines": 2654,
           "max_missing_safety": 134
+        },
+        "rust/crates/xtask": {
+          "require_forbid": true,
+          "max_unsafe_blocks": 0,
+          "max_unsafe_fns": 0,
+          "max_unsafe_impls": 0,
+          "max_unsafe_traits": 0,
+          "max_unsafe_externs": 0,
+          "max_unsafe_lines": 0,
+          "max_missing_safety": 0
         }
       }
     }

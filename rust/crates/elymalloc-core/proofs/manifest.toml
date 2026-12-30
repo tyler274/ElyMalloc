@@ -1,0 +1,8 @@
+# Co-located proof manifest for elymalloc-core (DAB-3501).
+# Paths are relative to this proofs/ directory.
+
+[[entry]]
+proof = "verus/elymalloc_slab_quarantine_invariants.rs"
+targets = ["../src/secure.rs", "../src/lib.rs"]
+symbols = ["CANARY_FREED", "align_up", "encode_canary"]
+binding = "model-bound"
