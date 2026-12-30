@@ -3,6 +3,25 @@
 All notable changes to the ElyMalloc Rust crates are documented in this file.
 Versions follow [Semantic Versioning 2.0.0](https://semver.org/).
 
+## [3.8.5] - 2026-12-29
+
+### Fixed
+
+- **Kernel IRQ re-entrancy (`#44`, `DAB-3486`)**:
+  - Added nestable RAII `IrqGuard` in `spin.rs` backed by `os::irq_save` / `os::irq_restore` (no-op on non-kernel targets) and reused it in `SpinGuard` and `SpinLockCore::try_lock` (fixing eager `then_some` to lazy `bool::then(|| ...)` caught by Loom DPOR).
+  - Guarded `GlobalAlloc::{alloc, alloc_zeroed, dealloc, realloc}`, public `alloc.rs` mutation entry points, and `heap.rs` per-CPU `Theap` mutation/walk entry points so same-CPU hardware IRQs cannot corrupt `local_free` or `pages_free_direct`.
+
+### Changed
+
+- Updated `.github/workflows/release-publish.yml` to resolve publish versions dynamically from `cargo metadata --no-deps --format-version 1` in topological order instead of hardcoded `3.8.3` strings (`DAB-3479`).
+- Bumped `elymalloc`, `elymalloc-c`, and `elymalloc-atg-bounds` from `3.8.4` to `3.8.5` (`vma-core` and `vma-c` remain at `3.4.0`; `MI_MALLOC_VERSION` remains `30702`).
+
+## [3.8.4] - 2026-12-27
+
+### Changed
+
+- Bumped workspace package version to `3.8.4` (`#42`, `DAB-2091`; tagged `v3.8.4` at `439b46e`).
+
 ## [3.8.3] - 2026-12-25
 
 ### Security
