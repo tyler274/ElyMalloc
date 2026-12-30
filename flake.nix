@@ -55,7 +55,11 @@
         system: args:
         let
           pkgs = pkgsFor system;
-          unchecked = p: p.overrideAttrs (_: { doCheck = false; });
+          unchecked =
+            p:
+            p.overrideAttrs (_: {
+              doCheck = false;
+            });
         in
         pkgs.callPackage ./rust/firecracker.nix (
           {
@@ -180,26 +184,28 @@
             pkgs = pkgsFor system;
             moldBin = pkgs.mold-unwrapped;
           in
-          pkgs.runCommand "mold-elymalloc-static" {
-            nativeBuildInputs = [
-              pkgs.gcc
-              pkgs.binutils
-              moldBin
-            ];
-          } ''
-            mold --version
-            if readelf -d ${moldBin}/bin/mold | grep NEEDED | grep -q libmimalloc; then
-              echo "mold still DT_NEEDED libmimalloc" >&2
-              exit 1
-            fi
-            readelf -s --wide ${moldBin}/bin/mold > mold.syms
-            grep -F -w -- mi_malloc mold.syms >/dev/null
-            echo 'int main(void) { return 0; }' > t.c
-            gcc -fuse-ld=mold t.c -o t
-            ./t
-            mkdir -p $out
-            echo ok > $out/ok
-          '';
+          pkgs.runCommand "mold-elymalloc-static"
+            {
+              nativeBuildInputs = [
+                pkgs.gcc
+                pkgs.binutils
+                moldBin
+              ];
+            }
+            ''
+              mold --version
+              if readelf -d ${moldBin}/bin/mold | grep NEEDED | grep -q libmimalloc; then
+                echo "mold still DT_NEEDED libmimalloc" >&2
+                exit 1
+              fi
+              readelf -s --wide ${moldBin}/bin/mold > mold.syms
+              grep -F -w -- mi_malloc mold.syms >/dev/null
+              echo 'int main(void) { return 0; }' > t.c
+              gcc -fuse-ld=mold t.c -o t
+              ./t
+              mkdir -p $out
+              echo ok > $out/ok
+            '';
         world-preload = self.packages.${system}.world-preload;
         nixos-malloc = self.packages.${system}.nixos-malloc;
         vma = self.packages.${system}.vma;
