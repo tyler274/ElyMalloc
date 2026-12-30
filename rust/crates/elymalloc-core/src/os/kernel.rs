@@ -1096,7 +1096,7 @@ mod tests {
         let mut txs = Vec::with_capacity(CPUS);
         let mut rxs = Vec::with_capacity(CPUS);
         for _ in 0..CPUS {
-            let (tx, rx) = mpsc::channel::<(usize, u8)>();
+            let (tx, rx) = mpsc::channel::<(core::sync::atomic::AtomicPtr<u8>, u8)>();
             txs.push(tx);
             rxs.push(rx);
         }
@@ -1145,16 +1145,17 @@ mod tests {
                         assert!(!p.is_null());
                         assert_eq!(mi::usable_size(p), sz);
                         ptr::write_bytes(p, tag, sz);
-                        tx.send((p.addr(), tag)).unwrap();
+                        tx.send((core::sync::atomic::AtomicPtr::new(p), tag))
+                            .unwrap();
                     }
                 }
                 drop(tx);
 
                 // Receive blocks allocated on previous CPU and free them remotely.
                 let mut freed = 0usize;
-                for (addr, tag) in rx {
+                for (p, tag) in rx {
                     let _irq = IrqGuard::new();
-                    let p = ptr::with_exposed_provenance_mut::<u8>(addr);
+                    let p = p.into_inner();
                     unsafe {
                         assert_eq!(*p, tag);
                         mi::free(p);

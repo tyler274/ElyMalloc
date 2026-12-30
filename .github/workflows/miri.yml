@@ -39,8 +39,13 @@ jobs:
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test -p elymalloc-atg-bounds --lib -- --test-threads=1
-      - name: Miri Tree Borrows (elymalloc, all features)
+      - name: Miri Tree Borrows + strict provenance (vma-core)
         working-directory: rust
         env:
-          MIRIFLAGS: "-Zmiri-tree-borrows"
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
+        run: cargo +nightly miri test -p vma-core --lib -- --test-threads=1
+      - name: Miri Tree Borrows + strict provenance (elymalloc, all features)
+        working-directory: rust
+        env:
+          MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-strict-provenance"
         run: cargo +nightly miri test -p elymalloc --all-features --lib -- --test-threads=1

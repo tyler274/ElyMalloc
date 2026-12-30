@@ -573,6 +573,9 @@ unsafe impl BackingMemory for UefiMemory {
             aligned
         };
 
+        #[cfg(test)]
+        let ptr = tests::mock_phys_to_ptr(aligned_phys);
+        #[cfg(not(test))]
         let ptr = ptr::with_exposed_provenance_mut::<u8>(aligned_phys as usize);
         let committed = (prot & (PROT_READ | PROT_WRITE)) != 0;
         if committed {
@@ -742,7 +745,20 @@ mod tests {
 
     unsafe fn mock_base_addr() -> u64 {
         let st = MOCK.get();
-        (&raw mut (*st).ram.0).cast::<u8>().expose_provenance() as u64
+        (&raw mut (*st).ram.0).cast::<u8>().addr() as u64
+    }
+
+    pub(super) unsafe fn mock_phys_to_ptr(addr: u64) -> *mut u8 {
+        let st = MOCK.get();
+        let base_ptr = (&raw mut (*st).ram.0).cast::<u8>();
+        let off = addr
+            .checked_sub(base_ptr.addr() as u64)
+            .expect("mock phys addr below RAM base");
+        assert!(
+            off <= (MOCK_PAGES * UEFI_PAGE_SIZE) as u64,
+            "mock phys addr past RAM end"
+        );
+        base_ptr.add(off as usize)
     }
 
     unsafe fn mock_page_idx(addr: u64) -> Option<usize> {

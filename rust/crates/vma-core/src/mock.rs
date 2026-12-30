@@ -9,12 +9,13 @@
 use crate::device;
 use crate::types::*;
 use crate::vk::*;
+use core::cell::UnsafeCell;
 use core::ffi::{c_char, c_void};
 use std::sync::Mutex;
 
 struct Fake {
     next: u64,
-    memories: Vec<(u64, Box<[u8]>)>,
+    memories: Vec<(u64, UnsafeCell<Box<[u8]>>)>,
     buffer_sizes: Vec<(u64, u64)>,
     image_sizes: Vec<(u64, u64)>,
     last_alloc_pnext: usize,
@@ -60,19 +61,20 @@ unsafe extern "system" fn alloc_mem(
     let mut f = FAKE.lock().unwrap();
     let id = f.next;
     f.next += 1;
-    f.last_alloc_pnext = (*info).p_next as usize;
-    let n = (*info).allocation_size as usize;
+    f.last_alloc_pnext = (*info).p_next.addr();
+    let n = ((*info).allocation_size as usize).max(1);
     f.memories
-        .push((id, vec![0u8; n.max(1)].into_boxed_slice()));
+        .push((id, UnsafeCell::new(vec![0u8; n].into_boxed_slice())));
     *out = id;
     VK_SUCCESS
 }
 
 unsafe extern "system" fn free_mem(
     _d: VkDevice,
-    _m: VkDeviceMemory,
+    mem: VkDeviceMemory,
     _cb: *const VkAllocationCallbacks,
 ) {
+    FAKE.lock().unwrap().memories.retain(|(mid, _)| *mid != mem);
 }
 
 unsafe extern "system" fn map(
@@ -84,17 +86,11 @@ unsafe extern "system" fn map(
     pp: *mut *mut c_void,
 ) -> VkResult {
     let f = FAKE.lock().unwrap();
-    let p = f
-        .memories
-        .iter()
-        .find(|(id, _)| *id == mem)
-        .map(|(_, v)| v.as_ptr() as *mut u8);
-    match p {
-        Some(p) => {
-            *pp = p.add(offset as usize) as *mut c_void;
-            VK_SUCCESS
-        }
-        None => VK_ERROR_UNKNOWN,
+    if let Some((_, v)) = f.memories.iter().find(|(id, _)| *id == mem) {
+        *pp = (*v.get()).as_mut_ptr().add(offset as usize).cast();
+        VK_SUCCESS
+    } else {
+        VK_ERROR_UNKNOWN
     }
 }
 
@@ -243,9 +239,9 @@ unsafe extern "system" fn gdpa(_d: VkDevice, _n: *const c_char) -> PFN_vkVoidFun
 fn allocator_with(flags: u32, vulkan_api_version: u32) -> VmaAllocator {
     let fns = fake_fns();
     let mut ci: VmaAllocatorCreateInfo = unsafe { core::mem::zeroed() };
-    ci.physical_device = 1 as _;
-    ci.device = 2 as _;
-    ci.instance = 3 as _;
+    ci.physical_device = core::ptr::without_provenance_mut(1);
+    ci.device = core::ptr::without_provenance_mut(2);
+    ci.instance = core::ptr::without_provenance_mut(3);
     ci.flags = flags;
     ci.vulkan_api_version = vulkan_api_version;
     ci.p_vulkan_functions = &fns;
@@ -797,9 +793,9 @@ fn general_pool_vs_linear() {
 fn safe_allocator_allocation_drop() {
     let fns = fake_fns();
     let mut ci: VmaAllocatorCreateInfo = unsafe { core::mem::zeroed() };
-    ci.physical_device = 1 as _;
-    ci.device = 2 as _;
-    ci.instance = 3 as _;
+    ci.physical_device = core::ptr::without_provenance_mut(1);
+    ci.device = core::ptr::without_provenance_mut(2);
+    ci.instance = core::ptr::without_provenance_mut(3);
     ci.p_vulkan_functions = &fns;
     let a = unsafe { crate::safe::Allocator::new(&ci) }.expect("allocator");
     let req = VkMemoryRequirements {

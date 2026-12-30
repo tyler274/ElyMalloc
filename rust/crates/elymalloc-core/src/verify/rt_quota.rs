@@ -346,8 +346,7 @@ mod kani_proofs {
     #[kani::unwind(8)]
     fn rt_arena_quota_spatial_isolation_between_peers() {
         let max_a: usize = kani::any();
-        let max_b: usize = kani::any();
-        kani::assume(max_b >= 64 && max_b <= 1_048_576);
+        let max_b: usize = 64 + (kani::any::<usize>() & ((1 << 20) - 1)).min(1_048_576 - 64);
 
         let peer_a = ArenaQuota::new(ArenaConfig::partition(max_a));
         let peer_b = ArenaQuota::new(ArenaConfig::partition(max_b));
@@ -385,8 +384,7 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(10)]
     fn rt_deterministic_slab_zero_backend_calls_and_o1_bounds() {
-        let cap: u16 = kani::any();
-        kani::assume(cap >= 1 && cap <= 6);
+        let cap: u16 = 1 + u16::from((kani::any::<u8>() & 7).min(5));
         let block_sel: u8 = kani::any();
         let block_size = match block_sel & 3 {
             0 => 16usize,
@@ -394,8 +392,7 @@ mod kani_proofs {
             2 => 256usize,
             _ => 1024usize,
         };
-        let quota_slots: usize = kani::any();
-        kani::assume(quota_slots <= 8);
+        let quota_slots: usize = usize::from((kani::any::<u8>() & 15).min(8));
         let max_bytes = quota_slots * block_size;
 
         let mut model = DeterministicSlabModel::new(max_bytes, block_size, cap);
@@ -422,8 +419,9 @@ mod kani_proofs {
 
     #[kani::proof]
     fn rt_quota_charged_size_covers_request_and_padding() {
-        let req: usize = kani::any();
-        kani::assume(req >= 1 && req <= crate::LARGE_MAX_OBJ_SIZE - PADDING_SIZE);
+        let max_req = crate::LARGE_MAX_OBJ_SIZE - PADDING_SIZE;
+        let req: usize =
+            1 + (kani::any::<usize>() & (max_req.next_power_of_two() - 1)).min(max_req - 1);
         let need = page::padded_need(req);
         assert!(need >= req + PADDING_SIZE);
         let b = bin::bin_for_size(need);
@@ -623,9 +621,10 @@ mod kani_proofs {
         assert_eq!(c & 0x1FF, 0);
         assert_ne!(c, crate::secure::CANARY_FREED);
 
-        let block_size: usize = kani::any();
+        let span = crate::LARGE_MAX_OBJ_SIZE - PADDING_SIZE;
+        let block_size: usize =
+            PADDING_SIZE + (kani::any::<usize>() & (span.next_power_of_two() - 1)).min(span);
         let user_size: usize = kani::any();
-        kani::assume(block_size >= PADDING_SIZE && block_size <= crate::LARGE_MAX_OBJ_SIZE);
         let (user, delta) = crate::secure::padding_delta(block_size, user_size).unwrap();
         assert!(delta <= block_size - PADDING_SIZE);
         let (d, bsize) =

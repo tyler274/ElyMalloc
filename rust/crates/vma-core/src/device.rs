@@ -656,7 +656,7 @@ unsafe fn map_block(
         }
     }
     block.map_refs += 1;
-    Ok((block.mapped as usize + offset as usize) as *mut c_void)
+    Ok(block.mapped.cast::<u8>().wrapping_add(offset as usize) as *mut c_void)
 }
 
 pub unsafe fn allocate_memory(

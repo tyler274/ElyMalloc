@@ -205,8 +205,7 @@ mod kani_proofs {
             1 => 8,
             _ => 16,
         };
-        let s1: u64 = kani::any();
-        kani::assume(s1 >= 1 && s1 <= 16);
+        let s1: u64 = 1 + u64::from(kani::any::<u8>() & 15);
         let o1 = f.alloc(s1, a1, 0x20000).unwrap();
         assert!(o1 % a1 == 0);
         assert!(o1 + s1 <= total);
@@ -218,8 +217,7 @@ mod kani_proofs {
             1 => 8,
             _ => 16,
         };
-        let s2: u64 = kani::any();
-        kani::assume(s2 >= 1 && s2 <= 16);
+        let s2: u64 = 1 + u64::from(kani::any::<u8>() & 15);
         if let Some(o2) = f.alloc(s2, a2, 0x20000) {
             assert!(o2 % a2 == 0);
             assert!(o2 + s2 <= total);
@@ -257,12 +255,10 @@ mod kani_proofs {
         let strategy: u32 = if kani::any() { 0x10000 } else { 0x40000 };
         let mut f = FreeListCore::<ArrayRangeStore<4>>::new(total, false);
         let a1: u64 = if kani::any() { 1 } else { 8 };
-        let s1: u64 = kani::any();
-        kani::assume(s1 >= 1 && s1 <= 16);
+        let s1: u64 = 1 + u64::from(kani::any::<u8>() & 15);
         let o1 = f.alloc(s1, a1, strategy).unwrap();
         let a2: u64 = if kani::any() { 1 } else { 8 };
-        let s2: u64 = kani::any();
-        kani::assume(s2 >= 1 && s2 <= 16);
+        let s2: u64 = 1 + u64::from(kani::any::<u8>() & 15);
         let o2 = f.alloc(s2, a2, strategy).unwrap();
         assert_eq!(o1 % a1, 0);
         assert_eq!(o2 % a2, 0);
@@ -281,8 +277,7 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(6)]
     fn vma_free_list_linear_kernel() {
-        let total: u64 = kani::any();
-        kani::assume(total >= 32 && total <= 128);
+        let total: u64 = 32 + u64::from((kani::any::<u8>() & 127).min(96));
         let mut f = FreeListCore::<ArrayRangeStore<2>>::new(total, true);
         let mut live: [(bool, u64, u64); 3] = [(false, 0, 0); 3];
         for i in 0..3 {
@@ -292,8 +287,7 @@ mod kani_proofs {
                 2 => 16,
                 _ => 32,
             };
-            let size: u64 = kani::any();
-            kani::assume(size >= 1 && size <= 32);
+            let size: u64 = 1 + u64::from(kani::any::<u8>() & 31);
             let flags: u32 = if kani::any() { 0x40 } else { 0 };
             if let Some(off) = f.alloc(size, align, flags) {
                 assert_eq!(off % align, 0);

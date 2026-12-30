@@ -344,12 +344,13 @@ mod kani_proofs {
             let p = page::pop_local(pg);
             page::push_local(pg, p);
             let b = p as *mut Block;
-            let corrupt: usize = kani::any();
-            let decoded = page::decode_addr((*pg).key1, (*pg).key2, corrupt);
-            let pg_addr = pg as usize;
-            let area = (*pg).area as usize;
-            kani::assume(decoded != pg_addr);
-            kani::assume(decoded != area && decoded != area + 32);
+            let pg_addr = pg.addr();
+            let area = (*pg).area.addr();
+            let mut decoded_bad: usize = kani::any();
+            if decoded_bad == pg_addr || decoded_bad == area || decoded_bad == area + 32 {
+                decoded_bad = area.wrapping_add(16);
+            }
+            let corrupt = page::encode_addr((*pg).key1, (*pg).key2, decoded_bad);
             (*b).next = corrupt;
             let _ = page::block_next(pg, b);
         }
@@ -363,8 +364,7 @@ mod kani_proofs {
     fn padding_canary_usable_and_double_free() {
         const BS: usize = 32;
         const BSIZE: usize = BS - crate::PADDING_SIZE;
-        let user_size: usize = kani::any();
-        kani::assume(user_size >= 20 && user_size <= BSIZE);
+        let user_size: usize = 20 + usize::from((kani::any::<u8>() & 7).min((BSIZE - 20) as u8));
         let fill_first: u8 = kani::any();
         let fill_last: u8 = kani::any();
 
@@ -398,10 +398,9 @@ mod kani_proofs {
     fn padding_overflow_detection() {
         const BS: usize = 32;
         const BSIZE: usize = BS - crate::PADDING_SIZE;
-        let user_size: usize = kani::any();
-        kani::assume(user_size >= 20 && user_size < BSIZE);
-        let xor_delta: u8 = kani::any();
-        kani::assume(xor_delta != 0);
+        let user_size: usize = 20 + usize::from((kani::any::<u8>() & 7).min((BSIZE - 21) as u8));
+        let raw_delta: u8 = kani::any();
+        let xor_delta: u8 = if raw_delta == 0 { 1 } else { raw_delta };
 
         let mut page: Page = unsafe { core::mem::zeroed() };
         let mut area = AlignedArea([0u8; 64]);
@@ -415,13 +414,11 @@ mod kani_proofs {
 
             if kani::any() {
                 let checked = (BSIZE - user_size).min(crate::MAX_ALIGN_SIZE);
-                let off: usize = kani::any();
-                kani::assume(off < checked);
+                let off: usize = usize::from((kani::any::<u8>() & 31).min((checked - 1) as u8));
                 let target = p.add(user_size + off);
                 *target ^= xor_delta;
             } else {
-                let off: usize = kani::any();
-                kani::assume(off < 4);
+                let off: usize = usize::from(kani::any::<u8>() & 3);
                 let target = p.add(BSIZE + off);
                 *target ^= xor_delta;
             }
@@ -439,14 +436,11 @@ mod kani_proofs {
     fn padding_frame_non_interference() {
         const BS: usize = 32;
         const BSIZE: usize = BS - crate::PADDING_SIZE; // 24
-        let u1: usize = kani::any();
-        let u2: usize = kani::any();
-        kani::assume(u1 >= 22 && u1 <= BSIZE);
-        kani::assume(u2 >= 22 && u2 <= BSIZE);
+        let u1: usize = 22 + usize::from((kani::any::<u8>() & 3).min((BSIZE - 22) as u8));
+        let u2: usize = 22 + usize::from((kani::any::<u8>() & 3).min((BSIZE - 22) as u8));
         let b1: u8 = kani::any();
         let b2: u8 = kani::any();
-        let probe: usize = kani::any();
-        kani::assume(probe < u1);
+        let probe: usize = usize::from((kani::any::<u8>() & 31).min((u1 - 1) as u8));
 
         let mut page: Page = unsafe { core::mem::zeroed() };
         let mut area = AlignedArea([0u8; 64]);
@@ -485,14 +479,11 @@ mod kani_proofs {
     fn realloc_in_place_contracts() {
         const BS: usize = 32;
         const BSIZE: usize = BS - crate::PADDING_SIZE; // 24
-        let old_sz: usize = kani::any();
-        let new_sz: usize = kani::any();
-        kani::assume(old_sz >= 22 && old_sz <= BSIZE);
-        kani::assume(new_sz >= 21 && new_sz <= BSIZE + 1);
+        let old_sz: usize = 22 + usize::from((kani::any::<u8>() & 3).min((BSIZE - 22) as u8));
+        let new_sz: usize = 21 + usize::from((kani::any::<u8>() & 7).min((BSIZE + 1 - 21) as u8));
         let val: u8 = kani::any();
         let keep = old_sz.min(new_sz);
-        let probe: usize = kani::any();
-        kani::assume(probe < keep);
+        let probe: usize = usize::from((kani::any::<u8>() & 31).min((keep - 1) as u8));
 
         let mut page: Page = unsafe { core::mem::zeroed() };
         let mut area = AlignedArea([0u8; 64]);
@@ -537,10 +528,8 @@ mod kani_proofs {
         let p1_slices: usize = if kani::any() { 1 } else { 2 };
         let p1_bytes = p1_slices * KANI_SLICE;
         let p2_bytes = KANI_SLICE;
-        let off1: usize = kani::any();
-        let off2: usize = kani::any();
-        kani::assume(off1 < p1_bytes);
-        kani::assume(off2 < p2_bytes);
+        let off1: usize = (kani::any::<u16>() as usize & ((2 * KANI_SLICE) - 1)).min(p1_bytes - 1);
+        let off2: usize = kani::any::<u16>() as usize & (KANI_SLICE - 1);
 
         unsafe {
             const BASE: usize = 0x1_0000;

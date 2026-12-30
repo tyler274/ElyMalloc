@@ -312,8 +312,7 @@ mod kani_proofs {
 
     #[kani::proof]
     fn uefi_slice_trim_exact_accounting() {
-        let raw_page: u64 = kani::any();
-        kani::assume(raw_page >= 1 && raw_page < (1u64 << 35));
+        let raw_page: u64 = 1 + (kani::any::<u64>() & ((1u64 << 35) - 1)).min((1u64 << 35) - 2);
         let raw_phys = raw_page * 4096;
 
         let need_sel: u8 = kani::any();
@@ -337,8 +336,7 @@ mod kani_proofs {
     #[kani::unwind(6)]
     fn static_page_pool_align_bounds_and_protect() {
         let pool: StaticPagePool<2, 4096> = StaticPagePool::new();
-        let pages: usize = kani::any();
-        kani::assume(pages >= 1 && pages <= 3);
+        let pages: usize = 1 + usize::from((kani::any::<u8>() & 3).min(2));
         let size = pages * 4096;
 
         // Allocate with PROT_NONE first so CBMC avoids unrolling symbolic write_bytes
@@ -415,8 +413,7 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(10)]
     fn cross_cpu_remote_free_preserves_page_invariant() {
-        let cap: u16 = kani::any();
-        kani::assume(cap >= 1 && cap <= 8);
+        let cap: u16 = 1 + u16::from(kani::any::<u8>() & 7);
         let mut pg = CrossCpuPageModel::new(0, cap);
         assert!(pg.inv());
 

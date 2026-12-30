@@ -41,9 +41,10 @@ mod tests {
     fn addr_matches_integer_bits() {
         let x = 0xABu8;
         let p = &x as *const u8;
-        assert_eq!(addr(p), p as usize);
+        assert_eq!(addr(p), p.addr());
     }
 
+    #[cfg(not(miri))]
     #[test]
     fn exposed_roundtrip_same_addr() {
         let x = 1u32;
