@@ -1,6 +1,8 @@
 //! Host and WASI use std `main`. `wasm32-unknown-unknown` also has std
 //! (`any_spawner` / `reactive_graph`); export `smoke` for wasmtime.
 
+#![forbid(unsafe_code)]
+
 #[no_mangle]
 pub extern "C" fn smoke() -> i32 {
     elymalloc_leptos_smoke::run()

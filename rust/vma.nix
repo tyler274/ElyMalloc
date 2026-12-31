@@ -93,35 +93,35 @@ rustPlatform.buildRustPackage {
   '';
 
   installPhase = ''
-    runHook preInstall
-    mkdir -p $out/lib $out/include
+        runHook preInstall
+        mkdir -p $out/lib $out/include
 
-    so="target/${target}/release/libVulkanMemoryAllocator.so"
-    archive="target/${target}/release/libVulkanMemoryAllocator.a"
-    if [ ! -f "$so" ]; then
-      so="target/release/libVulkanMemoryAllocator.so"
-      archive="target/release/libVulkanMemoryAllocator.a"
-    fi
-    cp "$so" $out/lib/libVulkanMemoryAllocator.so.3
-    ln -s libVulkanMemoryAllocator.so.3 $out/lib/libVulkanMemoryAllocator.so
-    if [ -f "$archive" ]; then
-      cp "$archive" $out/lib/libVulkanMemoryAllocator.a
-    fi
-    cp ${./crates/vma-c/include}/vk_mem_alloc.h $out/include/
+        so="target/${target}/release/libVulkanMemoryAllocator.so"
+        archive="target/${target}/release/libVulkanMemoryAllocator.a"
+        if [ ! -f "$so" ]; then
+          so="target/release/libVulkanMemoryAllocator.so"
+          archive="target/release/libVulkanMemoryAllocator.a"
+        fi
+        cp "$so" $out/lib/libVulkanMemoryAllocator.so.3
+        ln -s libVulkanMemoryAllocator.so.3 $out/lib/libVulkanMemoryAllocator.so
+        if [ -f "$archive" ]; then
+          cp "$archive" $out/lib/libVulkanMemoryAllocator.a
+        fi
+        cp ${./crates/vma-c/include}/vk_mem_alloc.h $out/include/
 
-    mkdir -p $out/lib/pkgconfig
-    cat > $out/lib/pkgconfig/VulkanMemoryAllocator.pc <<EOF
-prefix=$out
-libdir=''${prefix}/lib
-includedir=''${prefix}/include
+        mkdir -p $out/lib/pkgconfig
+        cat > $out/lib/pkgconfig/VulkanMemoryAllocator.pc <<EOF
+    prefix=$out
+    libdir=''${prefix}/lib
+    includedir=''${prefix}/include
 
-Name: VulkanMemoryAllocator
-Description: Pure-Rust Vulkan Memory Allocator (AMD VMA 3.4 ABI)
-Version: 3.4.0
-Libs: -L''${libdir} -lVulkanMemoryAllocator
-Cflags: -I''${includedir}
-EOF
-    runHook postInstall
+    Name: VulkanMemoryAllocator
+    Description: Pure-Rust Vulkan Memory Allocator (AMD VMA 3.4 ABI)
+    Version: 3.4.0
+    Libs: -L''${libdir} -lVulkanMemoryAllocator
+    Cflags: -I''${includedir}
+    EOF
+        runHook postInstall
   '';
 
   meta = with lib; {
