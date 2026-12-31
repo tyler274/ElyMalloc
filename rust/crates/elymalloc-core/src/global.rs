@@ -25,9 +25,10 @@ unsafe impl GlobalAlloc for ElyMalloc {
     /// # Safety
     /// Same as [`GlobalAlloc::alloc`]; the block is zeroed on success.
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let _irq = crate::spin::IrqGuard::new();
         let p = self.alloc(layout);
         if !p.is_null() && layout.size() != 0 {
+            // Zero outside the allocator's IrqGuard so large allocations do
+            // not stall timer or hardware interrupts across `write_bytes`.
             ptr::write_bytes(p, 0, layout.size());
         }
         p

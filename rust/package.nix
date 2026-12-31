@@ -289,7 +289,15 @@ rustPlatform.buildRustPackage {
 
         mkdir -p $out/lib/cmake/mimalloc $out/lib/pkgconfig
         cp ${./cmake/mimalloc-config.cmake} $out/lib/cmake/mimalloc/mimalloc-config.cmake
-        cp ${./cmake/mimalloc-config-version.cmake} $out/lib/cmake/mimalloc/mimalloc-config-version.cmake
+        cat > $out/lib/cmake/mimalloc/mimalloc-config-version.cmake <<EOF
+    set(PACKAGE_VERSION "${version}")
+    if(PACKAGE_FIND_VERSION_MAJOR EQUAL ${lib.versions.major version})
+      set(PACKAGE_VERSION_COMPATIBLE TRUE)
+      if(PACKAGE_FIND_VERSION VERSION_EQUAL PACKAGE_VERSION)
+        set(PACKAGE_VERSION_EXACT TRUE)
+      endif()
+    endif()
+    EOF
 
         bench="target/${target}/release/elymalloc-bench"
         if [ ! -f "$bench" ]; then
