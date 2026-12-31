@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn c17_posix_abi_guards_ffi_fixed() {
-        let sentinel = 0x1234_5678usize as *mut u8;
+        let sentinel: *mut u8 = core::ptr::without_provenance_mut(0x1234_5678usize);
         unsafe {
             assert!(crate::alloc::aligned_alloc(0, 64).is_null());
             assert!(crate::alloc::aligned_alloc(3, 64).is_null());
