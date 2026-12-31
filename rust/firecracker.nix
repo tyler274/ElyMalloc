@@ -254,16 +254,25 @@ let
     finish $?
   '';
 
-  initrd = runCommand "elymalloc-fc-initrd" { nativeBuildInputs = [ cpio gzip xz ]; } ''
-    mkdir -p root/bin root/lib/modules
-    cp ${busybox}/bin/busybox root/bin/busybox
-    cp ${init} root/init
-    chmod 755 root/init
-    ${lib.concatMapStringsSep "\n" (m: ''
-      xz -dc ${kernel.modules}/lib/modules/${kver}/kernel/${m}.ko.xz > root/lib/modules/${baseNameOf m}.ko
-    '') modules}
-    (cd root && find . | sort | cpio -o -H newc --quiet -R 0:0) | gzip -9 > $out
-  '';
+  initrd =
+    runCommand "elymalloc-fc-initrd"
+      {
+        nativeBuildInputs = [
+          cpio
+          gzip
+          xz
+        ];
+      }
+      ''
+        mkdir -p root/bin root/lib/modules
+        cp ${busybox}/bin/busybox root/bin/busybox
+        cp ${init} root/init
+        chmod 755 root/init
+        ${lib.concatMapStringsSep "\n" (m: ''
+          xz -dc ${kernel.modules}/lib/modules/${kver}/kernel/${m}.ko.xz > root/lib/modules/${baseNameOf m}.ko
+        '') modules}
+        (cd root && find . | sort | cpio -o -H newc --quiet -R 0:0) | gzip -9 > $out
+      '';
 
   guest = runCommand "elymalloc-firecracker-guest" { } ''
     mkdir -p $out
@@ -278,7 +287,15 @@ let
   # Env: FC_GUEST (guest dir), FC_VCPUS, FC_MEM_MIB, FC_TIMEOUT, FC_LOG.
   runner = writeShellScriptBin "elymalloc-firecracker" ''
     set -euo pipefail
-    export PATH=${lib.makeBinPath [ coreutils gnugrep gnused jq firecracker ]}:$PATH
+    export PATH=${
+      lib.makeBinPath [
+        coreutils
+        gnugrep
+        gnused
+        jq
+        firecracker
+      ]
+    }:$PATH
     guest="''${FC_GUEST:-${guest}}"
     suites="''${1:-$(cat "$guest/default-suites")}"
     if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
