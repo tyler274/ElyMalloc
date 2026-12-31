@@ -148,8 +148,8 @@ mod kani_proofs {
     #[kani::proof]
     fn page_layout_non_overlap() {
         let os: usize = if kani::any() { 4096 } else { 16384 };
-        let hdr: usize = kani::any();
-        kani::assume(hdr >= core::mem::size_of::<crate::page::Page>() && hdr <= 512);
+        let min_hdr = core::mem::size_of::<crate::page::Page>();
+        let hdr: usize = min_hdr + (kani::any::<u16>() as usize).min(512 - min_hdr);
         let bs: usize = match kani::any::<u8>() & 7 {
             0 => 16,
             1 => 32,
@@ -244,8 +244,7 @@ mod kani_proofs {
     #[kani::proof]
     fn block_bounds_and_interior() {
         let area: usize = kani::any();
-        let cap: usize = kani::any();
-        kani::assume(cap <= 8);
+        let cap: usize = usize::from((kani::any::<u8>() & 15).min(8));
         let bs: usize = match kani::any::<u8>() & 7 {
             0 => 0,
             1 => 16,
@@ -257,8 +256,8 @@ mod kani_proofs {
             _ => 192,
         };
         let len = cap.saturating_mul(bs);
-        // Require non-wrapping range when checking interior containment.
-        kani::assume(area.checked_add(len).is_some());
+        // Restrict to non-wrapping ranges when checking interior containment.
+        let area: usize = area.min(usize::MAX - len);
         let addr: usize = kani::any();
 
         let in_r = layout::in_range(area, len, addr);

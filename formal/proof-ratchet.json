@@ -4,5 +4,5 @@
   "kani_harnesses": 58,
   "loom_tests": 22,
   "max_verus_escapes": 0,
-  "max_kani_assumes": 47
+  "max_kani_assumes": 0
 }

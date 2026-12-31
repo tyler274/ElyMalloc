@@ -107,10 +107,8 @@ mod kani_proofs {
 
     #[kani::proof]
     fn hw_clzero_plan_exact_bounds_and_alignment() {
-        let addr: usize = kani::any();
-        let len: usize = kani::any();
-        kani::assume(addr <= usize::MAX - 4096);
-        kani::assume(len <= 4096);
+        let addr: usize = kani::any::<usize>().min(usize::MAX - 4096);
+        let len: usize = usize::from((kani::any::<u16>() & 8191).min(4096));
 
         let p = plan_clzero(addr, len);
         let mid_bytes = p.mid_lines * CLZERO_LINE;
@@ -132,10 +130,8 @@ mod kani_proofs {
         struct GuardedBuf([u8; 192]);
 
         let mut buf = GuardedBuf([0xA5u8; 192]);
-        let start: usize = kani::any();
-        let len: usize = kani::any();
-        kani::assume(start >= 16 && start <= 80);
-        kani::assume(len <= 176 - start);
+        let start: usize = 16 + usize::from((kani::any::<u8>() & 127).min(64));
+        let len: usize = usize::from(kani::any::<u8>().min((176 - start) as u8));
 
         unsafe {
             clzero_zero_bytes_with(buf.0.as_mut_ptr().add(start), len, |lp| {
@@ -146,8 +142,7 @@ mod kani_proofs {
 
         // Universal quantification over all 192 bytes without an assertion loop:
         // every byte inside [start, start + len) is 0; every guard byte outside is 0xA5.
-        let idx: usize = kani::any();
-        kani::assume(idx < 192);
+        let idx: usize = usize::from(kani::any::<u8>().min(191));
         if idx >= start && idx < start + len {
             assert_eq!(buf.0[idx], 0);
         } else {
@@ -160,10 +155,8 @@ mod kani_proofs {
     fn hw_rdseed_rdrand_retry_and_fallback_terminates() {
         let has_rdseed: bool = kani::any();
         let has_rdrand: bool = kani::any();
-        let rdseed_fails: u32 = kani::any();
-        let rdrand_fails: u32 = kani::any();
-        kani::assume(rdseed_fails <= RDSEED_MAX_RETRIES + 2);
-        kani::assume(rdrand_fails <= RDRAND_MAX_RETRIES + 2);
+        let rdseed_fails: u32 = u32::from(kani::any::<u8>()).min(RDSEED_MAX_RETRIES + 2);
+        let rdrand_fails: u32 = u32::from(kani::any::<u8>()).min(RDRAND_MAX_RETRIES + 2);
 
         let seed_val: u64 = kani::any();
         let rand_val: u64 = kani::any();

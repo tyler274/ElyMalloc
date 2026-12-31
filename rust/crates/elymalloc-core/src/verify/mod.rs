@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn c17_posix_abi_guards_ffi_fixed() {
-        let sentinel = 0x1234_5678usize as *mut u8;
+        let sentinel: *mut u8 = core::ptr::without_provenance_mut(0x1234_5678usize);
         unsafe {
             assert!(crate::alloc::aligned_alloc(0, 64).is_null());
             assert!(crate::alloc::aligned_alloc(3, 64).is_null());
@@ -148,16 +148,14 @@ mod kani_proofs {
     #[kani::unwind(5)]
     fn quarantine_ring_full_conservation() {
         let mut r = Ring::<2>::new();
-        let cap: usize = kani::any();
-        kani::assume(cap >= 3 && cap <= 8);
+        let cap: usize = 3 + usize::from((kani::any::<u8>() & 7).min(5));
 
         // Track ghost membership bitmask for pointers 1..=3 (bit i = ptr i+1 is currently held).
         let mut held_mask: u8 = 0;
 
         for step in 0..3usize {
             let ptr_id: usize = step + 1;
-            let sz: usize = kani::any();
-            kani::assume(sz >= 1 && sz <= 6);
+            let sz: usize = 1 + usize::from((kani::any::<u8>() & 7).min(5));
 
             let bit = 1u8 << (ptr_id - 1);
             match r.insert(ptr_id, sz, cap) {

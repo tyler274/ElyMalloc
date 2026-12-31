@@ -307,7 +307,7 @@ impl Heap {
     unsafe fn posix_op(&mut self) {
         let align = pow2_align(&mut self.rng, self.aggressive);
         let n = size_class(&mut self.rng, self.aggressive);
-        let mut out: *mut u8 = 0x1111 as *mut u8;
+        let mut out: *mut u8 = core::ptr::without_provenance_mut(0x1111);
         let rc = alloc::posix_memalign(&mut out, align, n);
         assert_eq!(rc, 0);
         let tag = self.tag();
@@ -465,7 +465,7 @@ fn prop_posix_memalign_rejects_bad_align() {
     let mut rng = Rng(chaos_seed() ^ 0x66);
     unsafe {
         for _ in 0..200 {
-            let sentinel = 0x2222 as *mut u8;
+            let sentinel: *mut u8 = core::ptr::without_provenance_mut(0x2222);
             let mut p = sentinel;
             let bad = rng.usize(1, 64) | 1; // odd, not power of two
             let rc = alloc::posix_memalign(&mut p, bad, 32);
@@ -638,13 +638,14 @@ fn chaos_cross_thread_free() {
     crate::init();
     let heap = unsafe { crate::heap_new() };
     assert!(!heap.is_null());
-    let bag: Arc<Mutex<Vec<(usize, usize, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+    use core::sync::atomic::AtomicPtr;
+    let bag: Arc<Mutex<Vec<(AtomicPtr<u8>, usize, u64)>>> = Arc::new(Mutex::new(Vec::new()));
     let seed = chaos_seed() ^ 0xC0FFEE;
     {
         let bag = Arc::clone(&bag);
-        let heap = heap as usize;
+        let heap = AtomicPtr::new(heap);
         thread::spawn(move || unsafe {
-            let heap = heap as *mut crate::Heap;
+            let heap = heap.into_inner();
             let mut rng = Rng(seed);
             let mut local = Vec::new();
             for _ in 0..256 {
@@ -653,7 +654,7 @@ fn chaos_cross_thread_free() {
                 let p = crate::heap_malloc(heap, n);
                 assert!(!p.is_null());
                 paint(p, n, tag);
-                local.push((p as usize, n, tag));
+                local.push((AtomicPtr::new(p), n, tag));
             }
             bag.lock().unwrap().extend(local);
         })
@@ -661,9 +662,9 @@ fn chaos_cross_thread_free() {
         .expect("producer");
     }
     let consumer = thread::spawn(move || unsafe {
-        let items = bag.lock().unwrap().clone();
-        for (addr, n, tag) in items {
-            let p = addr as *mut u8;
+        let items = core::mem::take(&mut *bag.lock().unwrap());
+        for (p, n, tag) in items {
+            let p = p.into_inner();
             check(p, n, tag, "xthread");
             alloc::free(p);
         }

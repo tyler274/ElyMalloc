@@ -129,8 +129,7 @@ mod kani_proofs {
 
     #[kani::proof]
     fn allocator_zst_dangling_alignment_and_noop() {
-        let shift: u8 = kani::any();
-        kani::assume(shift <= 12);
+        let shift: u8 = (kani::any::<u8>() & 15).min(12);
         let align = 1usize << shift;
         let layout = Layout::from_size_align(0, align).unwrap();
 
@@ -188,10 +187,8 @@ mod kani_proofs {
 
     #[kani::proof]
     fn allocator_managed_arena_slice_alignment_bounds() {
-        let start_addr: usize = kani::any();
-        let size: usize = kani::any();
-        kani::assume(start_addr <= usize::MAX - (4 * SLICE_SIZE));
-        kani::assume(size <= 4 * SLICE_SIZE);
+        let start_addr: usize = kani::any::<usize>().min(usize::MAX - (4 * SLICE_SIZE));
+        let size: usize = (kani::any::<usize>() & ((4 * SLICE_SIZE * 2) - 1)).min(4 * SLICE_SIZE);
 
         if let Some((skip, usable)) = managed_arena_trim(start_addr, size) {
             let base = start_addr + skip;
@@ -205,12 +202,10 @@ mod kani_proofs {
     #[kani::proof]
     #[kani::unwind(18)]
     fn allocator_grow_zeroed_shrink_preserves_prefix_and_zeros_tail() {
-        let old_len: usize = kani::any();
-        let new_len: usize = kani::any();
-        let shrink_len: usize = kani::any();
-        kani::assume(old_len <= 16);
-        kani::assume(new_len >= old_len && new_len <= 16);
-        kani::assume(shrink_len <= new_len);
+        let old_len: usize = usize::from((kani::any::<u8>() & 31).min(16));
+        let new_len: usize =
+            old_len + usize::from((kani::any::<u8>() & 31).min((16 - old_len) as u8));
+        let shrink_len: usize = usize::from((kani::any::<u8>() & 31).min(new_len as u8));
 
         let src: [u8; 16] = kani::any();
         let mut grown = [0xDEu8; 16];

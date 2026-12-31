@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn posix_memalign_errors_leave_out_unchanged() {
         unsafe {
-            let sentinel = 0x1111 as *mut u8;
+            let sentinel: *mut u8 = core::ptr::without_provenance_mut(0x1111);
             let mut p = sentinel;
             assert_eq!(alloc::posix_memalign(&mut p, 3, 32), crate::os::EINVAL);
             assert_eq!(p, sentinel);
@@ -625,7 +625,7 @@ mod tests {
                 assert_eq!(crate::page_map::get(base.add(crate::SLICE_SIZE)), page);
             }
             alloc::free(p);
-            assert!(crate::page_map::get(0x1000 as *const u8).is_null());
+            assert!(crate::page_map::get(core::ptr::without_provenance(0x1000)).is_null());
         }
     }
 
@@ -1075,7 +1075,7 @@ mod tests {
         unsafe {
             let mut stack = 0u8;
             alloc::free(core::ptr::null_mut());
-            alloc::free(0x10 as *mut u8);
+            alloc::free(core::ptr::without_provenance_mut(0x10));
             alloc::free(&mut stack);
             let p = alloc::malloc(64);
             assert!(!p.is_null());
@@ -1455,12 +1455,12 @@ mod tests {
             let p = alloc::malloc(32);
             assert!(!p.is_null());
             core::ptr::write_bytes(p, 0xAB, 32);
-            let addr = p as usize;
+            let addr = p.addr();
             alloc::free(p);
-            alloc::free(addr as *mut u8);
+            alloc::free(core::ptr::without_provenance_mut(addr));
             let q = alloc::malloc(32);
             assert!(!q.is_null());
-            assert_ne!(q as usize, addr);
+            assert_ne!(q.addr(), addr);
             alloc::free(q);
             alloc::collect(true);
         }
