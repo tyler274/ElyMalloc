@@ -221,12 +221,12 @@ pub unsafe fn wzalloc_small(wsize: usize) -> *mut u8 {
 /// representation of every Rust type.
 #[inline]
 pub unsafe fn calloc(count: usize, size: usize) -> *mut u8 {
-    let _irq = crate::spin::IrqGuard::new();
     let Some(total) = checked_calloc_size(count, size) else {
         return ptr::null_mut();
     };
     let p = malloc(total);
     if !p.is_null() && total != 0 {
+        // Zero outside malloc's IrqGuard so large allocations do not stall IRQs.
         mem::fill(p, 0, total);
     }
     p
