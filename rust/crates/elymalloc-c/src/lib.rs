@@ -359,8 +359,17 @@ pub unsafe extern "C" fn mi_strndup(s: *const libc::c_char, n: usize) -> *mut li
     mi::strndup(s, n)
 }
 
-#[cfg_attr(not(feature = "preload-only"), no_mangle)]
+#[no_mangle]
 pub unsafe extern "C" fn mi_version() -> i32 {
+    mi::VERSION
+}
+
+/// Returns the packed ElyMalloc C ABI version (`major*10000 + minor*100 + patch`).
+///
+/// Exported unconditionally (including under `preload-only`) so runtime probes
+/// can read the active allocator ABI version without requiring full `mi_*` exports.
+#[no_mangle]
+pub extern "C" fn elymalloc_abi_version() -> i32 {
     mi::VERSION
 }
 
@@ -3132,5 +3141,14 @@ mod tests {
 
             mi_register_error(ptr::null_mut(), ptr::null_mut());
         }
+    }
+
+    #[test]
+    fn version_exports_match_core_version() {
+        let abi = elymalloc_abi_version();
+        let mi_ver = unsafe { mi_version() };
+        assert!(abi > 0);
+        assert_eq!(mi_ver, abi);
+        assert_eq!(abi, elymalloc_core::MI_MALLOC_VERSION);
     }
 }
