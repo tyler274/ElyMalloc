@@ -13,3 +13,10 @@ targets = ["../src/secure.rs", "../src/lib.rs"]
 symbols = ["CANARY_FREED", "encode_canary", "padding_delta", "usable_size_from_delta", "PADDING_SIZE"]
 constants = { PADDING_SIZE = 8, CANARY_FREED = 0x00DEAD00 }
 binding = "model-bound"
+
+[[entry]]
+proof = "lean/ElyMallocRtQuota.lean"
+targets = ["../src/arena.rs", "../src/heap.rs"]
+symbols = ["ArenaQuota", "try_charge", "release_checked", "rollback_charge", "MAX_DETERMINISTIC_PAGES"]
+constants = { MAX_DETERMINISTIC_PAGES = 4 }
+binding = "model-bound"

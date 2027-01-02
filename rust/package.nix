@@ -216,6 +216,22 @@ rustPlatform.buildRustPackage {
     export SO="$TMPDIR/mi-secure-so/libmimalloc-secure.so"
     export OUT="$TMPDIR/mi-c-abi-secure"
     cargo run --offline --release ${targetFlag} -p elymalloc-harness -- c-abi
+
+    preload_so="target/mimalloc-preload/${target}/release/libmimalloc.so"
+    if [ ! -f "$preload_so" ]; then
+      preload_so="target/mimalloc-preload/release/libmimalloc.so"
+    fi
+    if [ ! -f "$preload_so" ]; then
+      echo "libmimalloc-preload.so was not produced" >&2
+      exit 1
+    fi
+    nm -D --defined-only "$preload_so" | awk '{print $3}' > "$TMPDIR/preload-exports.txt"
+    for sym in mi_version elymalloc_abi_version malloc calloc realloc free posix_memalign aligned_alloc; do
+      if ! grep -qx "$sym" "$TMPDIR/preload-exports.txt"; then
+        echo "missing required export '$sym' in libmimalloc-preload.so" >&2
+        exit 1
+      fi
+    done
     runHook postCheck
   '';
 
