@@ -16,6 +16,9 @@ Versions follow [Semantic Versioning 2.0.0](https://semver.org/).
 
 - Read `elymalloc` version dynamically from `Cargo.toml` in Nix packaging and
   formatted with `nixfmt` (`#46`).
+- Added `#![forbid(unsafe_code)]` to `elymalloc-leptos-smoke/src/main.rs` and
+  formatted `rust/{browsers,firecracker,mold,vma,world}.nix` with `nixfmt`
+  (`#52`, `DAB-3498`, `DAB-3495`).
 
 ### Fixed
 
@@ -23,6 +26,12 @@ Versions follow [Semantic Versioning 2.0.0](https://semver.org/).
   updated `.github/workflows/{semver-check,release-publish}.yml` to
   `_elysian_realm/crates/formal/elysian-release-guard/Cargo.toml` (`#48`,
   `DAB-3498`).
+- Fixed Miri strict-provenance UB in `vma`/`verify` and burned down all
+  `kani::assume` calls to `0` (`#50`).
+- Dropped redundant outer `IrqGuard` from `GlobalAlloc::alloc_zeroed` and
+  `alloc::calloc` so zeroing runs with local IRQs restored, and generated
+  `mimalloc-config-version.cmake` dynamically from `Cargo.toml` (`3.8.5`,
+  replacing stale `3.7.2`) (`#51`, `DAB-3498`).
 
 ## [3.8.5] - 2026-12-29
 
