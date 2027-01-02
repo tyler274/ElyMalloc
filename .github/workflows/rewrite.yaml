@@ -45,6 +45,21 @@ jobs:
           cargo test -p elymalloc --release -- --test-threads=1
           cargo build --release -p elymalloc-c
           cargo run -p elymalloc-harness -- c-abi
+      - name: Verify preload-only tests and exports (DAB-3686)
+        working-directory: rust
+        run: |
+          cargo test -p elymalloc-c --features preload-only --release -- --test-threads=1
+          cargo build --release -p elymalloc-c --features preload-only --target-dir target/mimalloc-preload
+          preload_so="target/mimalloc-preload/release/libmimalloc.so"
+          test -f "$preload_so"
+          exports="$(nm -D --defined-only "$preload_so")"
+          for sym in mi_version elymalloc_abi_version malloc calloc realloc free posix_memalign aligned_alloc; do
+            echo "$exports" | awk '{print $3}' | grep -qx "$sym" || {
+              echo "MISSING preload-only export: $sym" >&2
+              exit 1
+            }
+          done
+          echo "preload-only export check PASSED (8/8 required symbols present)"
       - name: Check proof-to-code manifest and drift
         run: |
           python3 -W error -B scripts/test_check_proof_drift.py -v
