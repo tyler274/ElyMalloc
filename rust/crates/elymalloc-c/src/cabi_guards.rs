@@ -72,16 +72,21 @@ pub const fn checked_realloc_copy_len(old_usable: usize, new_size: usize) -> Opt
 /// Returns `true` when `sym` is safe to export from a global `LD_PRELOAD` /
 /// `ld-nix.so.preload` allocator DSO (`preload-only` feature, `DAB-766`).
 ///
-/// Rejects `mi_*` symbols so preloading never hijacks `mi_malloc_small` /
-/// `mi_malloc` calls from `DT_SYMBOLIC` shared objects that statically embed
-/// their own copy of C `mimalloc` (which otherwise cross-frees into the
-/// embedded copy and traps with `SIGFPE` / `FPE_INTDIV`).
+/// Rejects heap-touching `mi_*` symbols so preloading never hijacks
+/// `mi_malloc_small` / `mi_malloc` calls from `DT_SYMBOLIC` shared objects
+/// that statically embed their own copy of C `mimalloc` (which otherwise
+/// cross-frees into the embedded copy and traps with `SIGFPE` / `FPE_INTDIV`).
+/// Read-only version queries (`mi_version`, `elymalloc_abi_version`) are
+/// exported unconditionally (`DAB-3686`) and never touch heap state.
 #[cfg_attr(not(any(test, kani)), allow(dead_code))]
 #[inline]
 #[must_use]
 pub fn is_preload_safe_export(sym: &[u8]) -> bool {
     if sym.is_empty() {
         return false;
+    }
+    if sym == b"mi_version" || sym == b"elymalloc_abi_version" {
+        return true;
     }
     if sym.len() >= 3 && sym[0] == b'm' && sym[1] == b'i' && sym[2] == b'_' {
         return false;
@@ -151,6 +156,8 @@ mod tests {
         assert!(is_preload_safe_export(b"calloc"));
         assert!(is_preload_safe_export(b"realloc"));
         assert!(is_preload_safe_export(b"posix_memalign"));
+        assert!(is_preload_safe_export(b"mi_version"));
+        assert!(is_preload_safe_export(b"elymalloc_abi_version"));
         assert!(is_preload_safe_export(b"_Znwm"));
         assert!(is_preload_safe_export(b"_ZdlPv"));
         assert!(!is_preload_safe_export(b""));
@@ -233,9 +240,19 @@ mod kani_proofs {
 
     #[kani::proof]
     fn kani_preload_export_never_allows_mi_prefix() {
+        assert!(is_preload_safe_export(b"mi_version"));
+        assert!(is_preload_safe_export(b"elymalloc_abi_version"));
         let tail: [u8; 4] = kani::any();
         let sym = [b'm', b'i', b'_', tail[0], tail[1], tail[2], tail[3]];
         assert!(!is_preload_safe_export(&sym));
+        let tail10: [u8; 7] = kani::any();
+        let sym10 = [
+            b'm', b'i', b'_', tail10[0], tail10[1], tail10[2], tail10[3], tail10[4], tail10[5],
+            tail10[6],
+        ];
+        if sym10 != *b"mi_version" {
+            assert!(!is_preload_safe_export(&sym10));
+        }
         assert!(!is_preload_safe_export(b""));
         assert!(!is_preload_safe_export(b"mi_"));
     }
